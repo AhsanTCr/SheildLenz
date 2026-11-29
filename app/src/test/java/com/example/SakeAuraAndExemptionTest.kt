@@ -360,4 +360,110 @@ class SakeAuraAndExemptionTest {
         )
         assertFalse(legacyIndex.exists())
     }
+
+    @Test
+    fun `notebooklm compatibility bypass skips tracker stubbing and visited screen tracker ranks just and most opened`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AegisContainer(context)
+        val prefs = container.preferences
+
+        // NotebookLM / Google Workspace origin bypasses subresource ad-stubbing while keeping tracker classification intact
+        assertTrue(
+            SafeBrowserFilterHelper.shouldBypassSubresourceBlocking(
+                requestUrl = "https://www.googletagmanager.com/gtag/js?id=G-123",
+                pageOriginUrl = "https://notebooklm.google.com/notebook/abc"
+            )
+        )
+        assertTrue(
+            SafeBrowserFilterHelper.shouldBypassSubresourceBlocking(
+                requestUrl = "https://waa-pa.clients6.google.com/v1/batchexecute",
+                pageOriginUrl = "https://notebooklm.google.com/"
+            )
+        )
+        assertFalse(
+            SafeBrowserFilterHelper.shouldBypassSubresourceBlocking(
+                requestUrl = "https://www.googletagmanager.com/gtag/js?id=G-123",
+                pageOriginUrl = "https://example-news-blog.org/article"
+            )
+        )
+
+        // Preloader never intercepts subresources on NotebookLM when online
+        assertNull(
+            SakeAuraSitePreloader.lookupCachedResponse(
+                context = context,
+                preferences = prefs,
+                rawRequestUrl = "https://www.gstatic.com/_/mss/boq-tailwind/_/js/app.js",
+                isMainFrame = false,
+                networkOnlineOverride = true,
+                pageOriginUrl = "https://notebooklm.google.com/"
+            )
+        )
+
+        // Visited screen tracking skips transient sign-in pages and tracks Just Opened + Most Opened screens
+        var screensJson = ""
+        screensJson = SafeBrowserFilterHelper.recordVisitedScreen(
+            rawJson = screensJson,
+            url = "https://accounts.google.com/v3/signin/identifier",
+            title = "Sign in - Google Accounts",
+            isPostSignIn = false,
+            nowMillis = 100_000L
+        )
+        assertTrue(SafeBrowserFilterHelper.deserializeVisitedScreens(screensJson).isEmpty())
+
+        screensJson = SafeBrowserFilterHelper.recordVisitedScreen(
+            rawJson = screensJson,
+            url = "https://notebooklm.google.com/notebook/study-notes",
+            title = "Study Notes - NotebookLM",
+            isPostSignIn = true,
+            nowMillis = 200_000L
+        )
+        screensJson = SafeBrowserFilterHelper.recordVisitedScreen(
+            rawJson = screensJson,
+            url = "https://notebooklm.google.com/notebook/study-notes",
+            title = "Study Notes - NotebookLM",
+            isPostSignIn = false,
+            nowMillis = 230_000L
+        )
+        screensJson = SafeBrowserFilterHelper.recordVisitedScreen(
+            rawJson = screensJson,
+            url = "https://docs.google.com/document/d/123/edit",
+            title = "Physics Essay",
+            isPostSignIn = false,
+            nowMillis = 260_000L
+        )
+
+        val parsed = SafeBrowserFilterHelper.deserializeVisitedScreens(screensJson)
+        val justOpened = SafeBrowserFilterHelper.pickJustOpenedScreens(parsed)
+        val mostOpened = SafeBrowserFilterHelper.pickMostOpenedScreens(parsed)
+
+        assertEquals("https://docs.google.com/document/d/123/edit", justOpened.first().url)
+        assertEquals("https://notebooklm.google.com/notebook/study-notes", mostOpened.first().url)
+        assertEquals(2, mostOpened.first().visitCount)
+        assertTrue(mostOpened.first().isPostSignIn)
+
+        // Settings dialog renders Just Opened & Most Opened sections when visited screens exist
+        prefs.setBrowserVisitedScreensJson(screensJson)
+        prefs.setFullBrowserEngineInstalled(true)
+        composeRule.setContent {
+            AegisShieldTheme {
+                SafeBrowserScreen(
+                    preferences = prefs,
+                    protectionRepo = container.protectionRepository,
+                    blockedDnsLogRepo = container.blockedDnsLogRepository,
+                    overlayController = container.overlayController,
+                    onNavigateBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("safe_browser_overflow_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("safe_browser_settings_button").performScrollTo()
+        composeRule.onNodeWithTag("safe_browser_settings_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("browser_just_opened_screens_header").performScrollTo()
+        composeRule.onNodeWithTag("browser_just_opened_screens_header").assertIsDisplayed()
+        composeRule.onNodeWithTag("browser_most_opened_screens_header").performScrollTo()
+        composeRule.onNodeWithTag("browser_most_opened_screens_header").assertIsDisplayed()
+    }
 }

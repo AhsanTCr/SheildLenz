@@ -909,6 +909,11 @@ class AegisPreferences(context: Context) {
     )
     val browserPreloadAutoSync: StateFlow<Boolean> = _browserPreloadAutoSync.asStateFlow()
 
+    private val _browserVisitedScreensJson = MutableStateFlow(
+        prefs.getString(KEY_BROWSER_VISITED_SCREENS_JSON, "") ?: ""
+    )
+    val browserVisitedScreensJson: StateFlow<String> = _browserVisitedScreensJson.asStateFlow()
+
     private val _browserLauncherAliasEnabled = MutableStateFlow(
         prefs.getBoolean(KEY_BROWSER_LAUNCHER_ALIAS_ENABLED, false)
     )
@@ -2427,6 +2432,11 @@ class AegisPreferences(context: Context) {
     fun setBrowserPreloadAutoSync(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_BROWSER_PRELOAD_AUTO_SYNC, enabled).apply()
         _browserPreloadAutoSync.value = enabled
+    }
+
+    fun setBrowserVisitedScreensJson(json: String) {
+        prefs.edit().putString(KEY_BROWSER_VISITED_SCREENS_JSON, json).apply()
+        _browserVisitedScreensJson.value = json
     }
 
     fun setBrowserLauncherAliasEnabled(enabled: Boolean) {
@@ -3978,6 +3988,7 @@ class AegisPreferences(context: Context) {
         private const val KEY_BROWSER_ACTIVE_TAB_ID = "key_browser_active_tab_id"
         private const val KEY_BROWSER_PRELOADED_SITES_JSON = "key_browser_preloaded_sites_json"
         private const val KEY_BROWSER_PRELOAD_AUTO_SYNC = "key_browser_preload_auto_sync"
+        private const val KEY_BROWSER_VISITED_SCREENS_JSON = "key_browser_visited_screens_json"
         private const val KEY_BROWSER_LAUNCHER_ALIAS_ENABLED = "key_browser_launcher_alias_enabled"
         private const val KEY_CHROME_IMPORT_TREE_URI = "key_chrome_import_tree_uri"
         private const val KEY_APP_LOCKER_ENABLED = "key_app_locker_enabled"

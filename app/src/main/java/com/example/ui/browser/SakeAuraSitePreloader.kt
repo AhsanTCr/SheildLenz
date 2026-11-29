@@ -82,7 +82,7 @@ object SakeAuraSitePreloader {
     private const val REVALIDATE_COOLDOWN_MS = 15L * 60L * 1000L
 
     private const val CHROME_MOBILE_UA =
-        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val AUTH_HOST_MARKERS = listOf(
         "accounts.google.",
@@ -113,7 +113,10 @@ object SakeAuraSitePreloader {
         "sheets.google.",
         "slides.google.",
         "mail.google.",
-        "meet.google."
+        "meet.google.",
+        "ogs.google.",
+        "clients6.google.",
+        "apis.google."
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -173,7 +176,34 @@ object SakeAuraSitePreloader {
         if (prewarmed.compareAndSet(false, true)) {
             scope.launch {
                 ensureIndexLoaded(appCtx)
+                purgeStaleDynamicSpaEntries(appCtx)
                 syncStaleSitesIfNeeded(appCtx, preferences)
+            }
+        }
+    }
+
+    fun clearSiteRuntimeCachesForUrl(webView: WebView?, rawUrl: String) {
+        runCatching {
+            webView?.clearCache(true)
+            val origin = BrowserPermissionsStore.extractOrigin(rawUrl)
+            if (origin.isNotBlank()) {
+                WebStorage.getInstance().deleteOrigin(origin)
+            }
+            CookieManager.getInstance().flush()
+        }
+    }
+
+    private fun purgeStaleDynamicSpaEntries(appCtx: Context) {
+        synchronized(indexLock) {
+            val staleKeys = resourceIndex.entries
+                .filter { (urlKey, entry) ->
+                    SafeBrowserFilterHelper.isCompatibilitySensitiveAppUrl(urlKey) &&
+                        !entry.offlineOnlyHtml
+                }
+                .map { it.key }
+            if (staleKeys.isNotEmpty()) {
+                staleKeys.forEach { resourceIndex.remove(it) }
+                saveIndexToDisk(appCtx)
             }
         }
     }
@@ -201,6 +231,7 @@ object SakeAuraSitePreloader {
         preferences: AegisPreferences,
         rawUrl: String,
         setAsHomeSite: Boolean = false,
+        preferredTitle: String? = null,
         onComplete: ((PreloadedSiteEntry) -> Unit)? = null
     ) {
         val appCtx = context.applicationContext
@@ -208,20 +239,29 @@ object SakeAuraSitePreloader {
         if (setAsHomeSite) {
             preferences.setBrowserHomeUrl(normalized)
         }
+        runCatching { CookieManager.getInstance().flush() }
         val host = runCatching { Uri.parse(normalized).host.orEmpty() }.getOrDefault("")
+        val fallbackLabel = preferredTitle?.trim()?.takeIf { it.isNotBlank() }
+            ?: host.removePrefix("www.").ifBlank { "Picked Site" }
         upsertSiteEntry(
             preferences = preferences,
             entry = PreloadedSiteEntry(
                 url = normalized,
                 host = host,
-                title = host.removePrefix("www.").ifBlank { "Picked Site" },
+                title = fallbackLabel.take(42),
                 status = PreloadedSiteEntry.STATUS_QUEUED,
                 isHomeSite = setAsHomeSite || preferences.browserHomeUrl.value == normalized
             )
         )
 
         scope.launch {
-            val result = downloadSitePackageBlocking(appCtx, preferences, normalized, setAsHomeSite)
+            val result = downloadSitePackageBlocking(
+                appCtx = appCtx,
+                preferences = preferences,
+                targetUrl = normalized,
+                isHomeSite = setAsHomeSite,
+                preferredTitle = preferredTitle
+            )
             onComplete?.let { cb ->
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     cb(result)
@@ -266,21 +306,28 @@ object SakeAuraSitePreloader {
         preferences: AegisPreferences,
         rawRequestUrl: String,
         isMainFrame: Boolean,
-        networkOnlineOverride: Boolean? = null
+        networkOnlineOverride: Boolean? = null,
+        pageOriginUrl: String = ""
     ): WebResourceResponse? {
         if (!rawRequestUrl.startsWith("http://", true) && !rawRequestUrl.startsWith("https://", true)) {
             return null
         }
         val appCtx = context.applicationContext
         ensureIndexLoaded(appCtx)
+
+        val online = networkOnlineOverride ?: isNetworkAvailable(appCtx)
+        // Prioritize full live compatibility when online for Google Workspace, AI SPAs & auth flows:
+        // let Chromium handle live Service Workers, CORS, module scripts, and cookies directly.
+        if (online && SafeBrowserFilterHelper.shouldBypassSubresourceBlocking(rawRequestUrl, pageOriginUrl)) {
+            return null
+        }
+
         val exactKey = canonicalUrlKey(rawRequestUrl)
         val noTrailingSlashKey = exactKey.trimEnd('/')
         val hit = resourceIndex[exactKey]
             ?: resourceIndex[noTrailingSlashKey]
             ?: resourceIndex["$noTrailingSlashKey/"]
             ?: return null
-
-        val online = networkOnlineOverride ?: isNetworkAvailable(appCtx)
 
         // Never intercept live main-frame navigation with offline-only / SPA / CSP-nonce HTML when online;
         // let Chromium handle live redirects, auth cookies, and fresh CSP nonces while cached static assets
@@ -383,7 +430,8 @@ object SakeAuraSitePreloader {
         appCtx: Context,
         preferences: AegisPreferences,
         targetUrl: String,
-        isHomeSite: Boolean
+        isHomeSite: Boolean,
+        preferredTitle: String? = null
     ): PreloadedSiteEntry {
         ensureIndexLoaded(appCtx)
         val normalized = normalizeWebsiteUrl(targetUrl) ?: targetUrl.trim()
@@ -420,12 +468,14 @@ object SakeAuraSitePreloader {
         }
 
         try {
+            runCatching { CookieManager.getInstance().flush() }
             upsertSiteEntry(
                 preferences,
                 PreloadedSiteEntry(
                     url = normalized,
                     host = host,
-                    title = host.removePrefix("www.").ifBlank { "Loading..." },
+                    title = preferredTitle?.trim()?.takeIf { it.isNotBlank() }?.take(42)
+                        ?: host.removePrefix("www.").ifBlank { "Loading..." },
                     status = PreloadedSiteEntry.STATUS_DOWNLOADING,
                     isHomeSite = isHomeSite
                 )
@@ -443,7 +493,7 @@ object SakeAuraSitePreloader {
                 val errEntry = PreloadedSiteEntry(
                     url = normalized,
                     host = host,
-                    title = host.removePrefix("www."),
+                    title = preferredTitle?.trim()?.takeIf { it.isNotBlank() }?.take(42) ?: host.removePrefix("www."),
                     status = PreloadedSiteEntry.STATUS_ERROR,
                     isHomeSite = isHomeSite
                 )
@@ -461,7 +511,7 @@ object SakeAuraSitePreloader {
                 val errEntry = PreloadedSiteEntry(
                     url = normalized,
                     host = host,
-                    title = host.removePrefix("www."),
+                    title = preferredTitle?.trim()?.takeIf { it.isNotBlank() }?.take(42) ?: host.removePrefix("www."),
                     status = PreloadedSiteEntry.STATUS_ERROR,
                     isHomeSite = isHomeSite
                 )
@@ -476,9 +526,10 @@ object SakeAuraSitePreloader {
 
             val siteDir = File(cacheRootDir(appCtx), siteHash).apply { mkdirs() }
             val htmlText = String(htmlBytes, Charsets.UTF_8)
-            val fallbackLabel = host.removePrefix("www.").ifBlank { "Saved Website" }
+            val fallbackLabel = preferredTitle?.trim()?.takeIf { it.isNotBlank() }
+                ?: host.removePrefix("www.").ifBlank { "Saved Website" }
             val pageTitle = if (authLanding) {
-                fallbackLabel
+                fallbackLabel.take(42)
             } else {
                 extractHtmlTitle(htmlText).ifBlank { fallbackLabel }.take(42)
             }

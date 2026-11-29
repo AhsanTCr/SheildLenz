@@ -36,7 +36,17 @@ data class BrowserTabState(
     val desktopMode: Boolean = false,
     val isIncognito: Boolean = false,
     val isNewTabPage: Boolean = false,
-    val pageZoomPercent: Int = 100
+    val pageZoomPercent: Int = 100,
+    val parentTabId: String? = null
+)
+
+data class ScreenPreloadSuggestion(
+    val url: String,
+    val host: String,
+    val title: String,
+    val visitCount: Int = 1,
+    val lastVisitedMillis: Long = System.currentTimeMillis(),
+    val isPostSignIn: Boolean = false
 )
 
 data class SafeBookmark(
@@ -113,7 +123,8 @@ data class BrowserFilterSnapshot(
     val adBlockEnabled: Boolean = true,
     val sitePermissionsJson: String = "",
     val activeTabId: String = "",
-    val isIncognito: Boolean = false
+    val isIncognito: Boolean = false,
+    val activeTabUrl: String = ""
 )
 
 object BrowserPermissionsStore {
@@ -435,15 +446,67 @@ object SafeBrowserFilterHelper {
 
     private val AUTH_AND_EDU_SAFE_CDN_HOSTS = setOf(
         "accounts.google.com",
+        "ogs.google.com",
+        "apis.google.com",
+        "clients6.google.com",
         "gstatic.com",
         "googleapis.com",
         "googleusercontent.com",
+        "ggpht.com",
         "challenges.cloudflare.com",
         "hcaptcha.com",
         "recaptcha.net",
         "cdn.jsdelivr.net",
         "cdnjs.cloudflare.com",
         "unpkg.com"
+    )
+
+    private val COMPATIBILITY_BYPASS_HOSTS = setOf(
+        "notebook.google.com",
+        "notebooklm.google.com",
+        "gemini.google.com",
+        "aistudio.google.com",
+        "colab.research.google.com",
+        "docs.google.com",
+        "drive.google.com",
+        "classroom.google.com",
+        "sheets.google.com",
+        "slides.google.com",
+        "mail.google.com",
+        "meet.google.com",
+        "calendar.google.com",
+        "accounts.google.com",
+        "ogs.google.com",
+        "apis.google.com",
+        "clients6.google.com",
+        "googleapis.com",
+        "gstatic.com",
+        "googleusercontent.com",
+        "ggpht.com",
+        "youtube.com",
+        "youtu.be",
+        "googlevideo.com",
+        "ytimg.com",
+        "challenges.cloudflare.com",
+        "hcaptcha.com",
+        "recaptcha.net",
+        "github.com",
+        "gitlab.com",
+        "notion.so",
+        "figma.com",
+        "canva.com",
+        "openai.com",
+        "chatgpt.com",
+        "claude.ai"
+    )
+
+    private val AUTH_INTERMEDIARY_HOSTS = setOf(
+        "accounts.google.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "appleid.apple.com",
+        "auth0.com",
+        "okta.com"
     )
 
     private fun hostMatchesSet(host: String, hostSet: Set<String>): Boolean {
@@ -456,6 +519,31 @@ object SafeBrowserFilterHelper {
             candidate = candidate.substring(dot + 1)
         }
         return false
+    }
+
+    fun isCompatibilitySensitiveAppUrl(rawUrl: String): Boolean {
+        if (rawUrl.isBlank()) return false
+        val host = runCatching { Uri.parse(rawUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        if (host.isBlank()) return false
+        if (hostMatchesSet(host, COMPATIBILITY_BYPASS_HOSTS)) return true
+        return host.endsWith(".notebooklm.google.com") ||
+            host.endsWith(".clients6.google.com") ||
+            host.endsWith(".clients4.google.com") ||
+            host.endsWith(".clients2.google.com")
+    }
+
+    fun shouldBypassSubresourceBlocking(requestUrl: String, pageOriginUrl: String): Boolean {
+        return isCompatibilitySensitiveAppUrl(requestUrl) || isCompatibilitySensitiveAppUrl(pageOriginUrl)
+    }
+
+    fun isTransientAuthIntermediaryUrl(rawUrl: String): Boolean {
+        val lower = rawUrl.trim().lowercase(Locale.US)
+        val host = runCatching { Uri.parse(lower).host }.getOrNull().orEmpty()
+        if (hostMatchesSet(host, AUTH_INTERMEDIARY_HOSTS)) return true
+        return lower.contains("/v3/signin") ||
+            lower.contains("/servicelogin") ||
+            lower.contains("/oauth2/") ||
+            lower.contains("/accounts/setcookie")
     }
 
     fun isTrackerOrAdDomain(rawUrl: String): Boolean {
@@ -919,4 +1007,132 @@ object SafeBrowserFilterHelper {
         SafeBookmark("Google Classroom", "https://classroom.google.com"),
         SafeBookmark("BBC Learning", "https://www.bbc.co.uk/learning")
     )
+
+    private fun canonicalScreenKey(rawUrl: String): String =
+        rawUrl.trim().substringBefore('#').trimEnd('/').lowercase(Locale.US)
+
+    fun recordVisitedScreen(
+        rawJson: String,
+        url: String,
+        title: String,
+        isPostSignIn: Boolean,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
+            return rawJson
+        }
+        if (isTransientAuthIntermediaryUrl(cleanUrl)) {
+            return rawJson
+        }
+        val uri = runCatching { Uri.parse(cleanUrl) }.getOrNull() ?: return rawJson
+        val host = uri.host?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return rawJson
+        val existing = deserializeVisitedScreens(rawJson).toMutableList()
+        val key = canonicalScreenKey(cleanUrl)
+        val idx = existing.indexOfFirst { canonicalScreenKey(it.url) == key }
+        val cleanTitle = title.trim()
+            .takeIf { it.isNotBlank() && !it.equals("about:blank", true) }
+            ?: host.removePrefix("www.").ifBlank { "Web Screen" }
+
+        if (idx >= 0) {
+            val prev = existing[idx]
+            val recentlyCounted = (nowMillis - prev.lastVisitedMillis) < 15_000L
+            existing[idx] = prev.copy(
+                url = cleanUrl,
+                host = host,
+                title = cleanTitle.take(44),
+                visitCount = if (recentlyCounted) prev.visitCount else prev.visitCount + 1,
+                lastVisitedMillis = nowMillis,
+                isPostSignIn = prev.isPostSignIn || isPostSignIn
+            )
+        } else {
+            existing.add(
+                0,
+                ScreenPreloadSuggestion(
+                    url = cleanUrl,
+                    host = host,
+                    title = cleanTitle.take(44),
+                    visitCount = 1,
+                    lastVisitedMillis = nowMillis,
+                    isPostSignIn = isPostSignIn
+                )
+            )
+        }
+        val pruned = existing
+            .sortedWith(
+                compareByDescending<ScreenPreloadSuggestion> { it.lastVisitedMillis }
+                    .thenByDescending { it.visitCount }
+            )
+            .take(40)
+        return serializeVisitedScreens(pruned)
+    }
+
+    fun pickJustOpenedScreens(
+        screens: List<ScreenPreloadSuggestion>,
+        alreadyPreloadedUrls: Set<String> = emptySet(),
+        limit: Int = 5
+    ): List<ScreenPreloadSuggestion> {
+        val cachedKeys = alreadyPreloadedUrls.map { canonicalScreenKey(it) }.toSet()
+        return screens
+            .filterNot { canonicalScreenKey(it.url) in cachedKeys }
+            .sortedByDescending { it.lastVisitedMillis }
+            .take(limit)
+    }
+
+    fun pickMostOpenedScreens(
+        screens: List<ScreenPreloadSuggestion>,
+        alreadyPreloadedUrls: Set<String> = emptySet(),
+        limit: Int = 5
+    ): List<ScreenPreloadSuggestion> {
+        val cachedKeys = alreadyPreloadedUrls.map { canonicalScreenKey(it) }.toSet()
+        return screens
+            .filterNot { canonicalScreenKey(it.url) in cachedKeys }
+            .sortedWith(
+                compareByDescending<ScreenPreloadSuggestion> { it.visitCount }
+                    .thenByDescending { it.lastVisitedMillis }
+            )
+            .take(limit)
+    }
+
+    fun serializeVisitedScreens(screens: List<ScreenPreloadSuggestion>): String {
+        val arr = JSONArray()
+        screens.take(40).forEach { s ->
+            arr.put(
+                JSONObject().apply {
+                    put("url", s.url)
+                    put("host", s.host)
+                    put("title", s.title)
+                    put("count", s.visitCount)
+                    put("ts", s.lastVisitedMillis)
+                    put("auth", s.isPostSignIn)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    fun deserializeVisitedScreens(rawJson: String): List<ScreenPreloadSuggestion> {
+        if (rawJson.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val u = o.optString("url", "")
+                    if (u.isNotBlank()) {
+                        add(
+                            ScreenPreloadSuggestion(
+                                url = u,
+                                host = o.optString("host", ""),
+                                title = o.optString("title", u),
+                                visitCount = o.optInt("count", 1).coerceAtLeast(1),
+                                lastVisitedMillis = o.optLong("ts", 0L),
+                                isPostSignIn = o.optBoolean("auth", false)
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
 }

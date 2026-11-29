@@ -630,8 +630,11 @@ internal fun SitePermissionsDialog(
     currentUrl: String,
     sitePermissionsJson: String,
     isShieldActive: Boolean,
+    isCurrentScreenPreloaded: Boolean = false,
     onUpdatePolicy: (SitePermissionType, SitePermissionState) -> Unit,
     onPinSiteToHome: () -> Unit,
+    onDownloadCurrentScreen: () -> Unit = {},
+    onCleanReloadSite: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val origin = remember(currentUrl) {
@@ -641,6 +644,9 @@ internal fun SitePermissionsDialog(
         BrowserPermissionsStore.getEntry(sitePermissionsJson, currentUrl)
     }
     val isHttps = currentUrl.startsWith("https://", ignoreCase = true)
+    val isCompatSite = remember(currentUrl) {
+        SafeBrowserFilterHelper.isCompatibilitySensitiveAppUrl(currentUrl)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -719,7 +725,51 @@ internal fun SitePermissionsDialog(
                     tagPrefix = "site_perm_location",
                     onSelect = { onUpdatePolicy(SitePermissionType.LOCATION, it) }
                 )
+                if (isCompatSite) {
+                    Text(
+                        text = "Full Web Compatibility Mode: Live scripts, Service Workers & Google auth enabled.",
+                        color = AegisPrimaryCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 if (currentUrl.startsWith("http://", true) || currentUrl.startsWith("https://", true)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onDownloadCurrentScreen,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isCurrentScreenPreloaded) AegisEmeraldTeal else AegisPrimaryCyan,
+                                contentColor = AegisOnPrimaryWhite
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("site_permissions_preload_button")
+                        ) {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isCurrentScreenPreloaded) "Update Cache" else "Save Screen",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onCleanReloadSite,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("site_permissions_clean_reload_button")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Reload Clean", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
                     OutlinedButton(
                         onClick = onPinSiteToHome,
                         modifier = Modifier.fillMaxWidth().height(48.dp)
@@ -799,11 +849,13 @@ internal fun BrowserSettingsFullDialog(
     currentPageUrl: String,
     preloadAutoSync: Boolean,
     preloadedSites: List<PreloadedSiteEntry>,
+    visitedScreens: List<ScreenPreloadSuggestion> = emptyList(),
     homeAliasEnabled: Boolean,
     chromeCachedCount: Int,
     sitePermissionsJson: String,
     onSearchEngineChanged: (BrowserSearchEngine) -> Unit,
     onSaveHomeAndPreload: (url: String, setAsHome: Boolean) -> Unit,
+    onDownloadSuggestedScreen: (ScreenPreloadSuggestion) -> Unit = {},
     onSyncPreloadedSitesNow: () -> Unit,
     onRemovePreloadedSite: (String) -> Unit,
     onOpenPreloadedSite: (String) -> Unit,
@@ -819,6 +871,13 @@ internal fun BrowserSettingsFullDialog(
 ) {
     val parsedPermissions = remember(sitePermissionsJson) {
         BrowserPermissionsStore.parseSitePermissions(sitePermissionsJson).values.toList()
+    }
+    val preloadedUrlSet = remember(preloadedSites) { preloadedSites.map { it.url }.toSet() }
+    val justOpenedScreens = remember(visitedScreens, preloadedUrlSet) {
+        SafeBrowserFilterHelper.pickJustOpenedScreens(visitedScreens, preloadedUrlSet, limit = 3)
+    }
+    val mostOpenedScreens = remember(visitedScreens, preloadedUrlSet) {
+        SafeBrowserFilterHelper.pickMostOpenedScreens(visitedScreens, preloadedUrlSet, limit = 3)
     }
     var pickedSiteInput by remember(homeUrl, currentPageUrl) {
         mutableStateOf(
@@ -1056,6 +1115,40 @@ internal fun BrowserSettingsFullDialog(
                             }
                         }
                     }
+
+                    if (justOpenedScreens.isNotEmpty()) {
+                        Text(
+                            text = "Just Opened (Download for Next Time)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AegisPrimaryCyan,
+                            modifier = Modifier.testTag("browser_just_opened_screens_header")
+                        )
+                        justOpenedScreens.forEach { screen ->
+                            SuggestedScreenPreloadRow(
+                                screen = screen,
+                                badgeLabel = if (screen.isPostSignIn) "Signed In" else "Just Opened",
+                                onDownload = { onDownloadSuggestedScreen(screen) }
+                            )
+                        }
+                    }
+
+                    if (mostOpenedScreens.isNotEmpty()) {
+                        Text(
+                            text = "Most Opened Screens",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AegisPurple,
+                            modifier = Modifier.testTag("browser_most_opened_screens_header")
+                        )
+                        mostOpenedScreens.forEach { screen ->
+                            SuggestedScreenPreloadRow(
+                                screen = screen,
+                                badgeLabel = "${screen.visitCount}x opened",
+                                onDownload = { onDownloadSuggestedScreen(screen) }
+                            )
+                        }
+                    }
                 }
 
                 HorizontalDivider(color = AegisCardBorder)
@@ -1287,6 +1380,57 @@ private fun SettingsToggleRow(
 }
 
 @Composable
+private fun SuggestedScreenPreloadRow(
+    screen: ScreenPreloadSuggestion,
+    badgeLabel: String,
+    onDownload: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, AegisLavenderBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("suggested_screen_row_${screen.host}")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = screen.title,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AegisTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$badgeLabel • ${screen.host}",
+                    fontSize = 10.sp,
+                    color = AegisTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedButton(
+                onClick = onDownload,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .heightIn(min = 38.dp)
+                    .testTag("suggested_screen_download_${screen.host}")
+            ) {
+                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(14.dp), tint = AegisPrimaryCyan)
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Download", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun BrowserLibraryDrawerDialog(
     activeSheet: BrowserDrawerSheet,
     bookmarks: List<SafeBookmark>,
@@ -1478,6 +1622,7 @@ internal fun clearAllBrowserSessionData(
 ) {
     preferences.setBrowserHistoryJson("")
     preferences.setBrowserSitePermissionsJson("")
+    preferences.setBrowserVisitedScreensJson("")
     runCatching {
         CookieManager.getInstance().removeAllCookies(null)
         CookieManager.getInstance().flush()
