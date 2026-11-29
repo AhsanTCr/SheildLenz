@@ -16,8 +16,8 @@ android {
     applicationId = "com.ahsan.tcr.sheildlenz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 37
-    versionName = "28.19"
+    versionCode = 38
+    versionName = "28.83"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
