@@ -1,103 +1,82 @@
 package com.example.core.models
 
-import android.content.Context
-import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.os.Build
+import java.util.Locale
 
 enum class GameLockReason {
     NONE,
-    CURFEW,
+    SESSION_COOLDOWN,
     DAILY_CAP,
-    SESSION_COOLDOWN
+    CURFEW
 }
 
 data class GameGuardDecision(
-    val isTrackedGame: Boolean,
-    val shouldBlock: Boolean,
+    val isTrackedGame: Boolean = false,
+    val shouldBlock: Boolean = false,
     val lockReason: GameLockReason = GameLockReason.NONE,
-    val remainingUnlockMs: Long = 0L,
     val shouldShowSoftWarning: Boolean = false,
+    val remainingUnlockMs: Long = 0L,
     val remainingSessionSeconds: Int = 0,
     val dailyGameSecondsUsed: Int = 0,
     val dailyCapSeconds: Int = 0
 )
 
 object GameAppDetector {
-
-    private val KNOWN_GAME_PACKAGE_PREFIXES = listOf(
+    private val KNOWN_GAME_PREFIXES = listOf(
         "com.supercell.",
+        "com.dts.freefire",
         "com.tencent.ig",
         "com.pubg.",
-        "com.dts.freefire",
-        "com.activision.callofduty",
-        "com.garena.game",
-        "com.roblox.",
+        "com.activision.",
+        "com.ea.",
+        "com.gameloft.",
+        "com.king.",
         "com.mojang.",
+        "com.roblox.",
+        "com.riotgames.",
+        "com.mihoyo.",
+        "com.hoyoverse.",
+        "com.epicgames.",
+        "com.nianticlabs.",
+        "com.innersloth.",
+        "com.outfit7.",
         "com.kiloo.",
         "com.sybo.",
-        "com.imangi.",
-        "com.king.",
-        "com.innersloth.",
-        "com.mihoyo.",
-        "com.cognosphere.",
-        "com.riotgames.",
-        "com.ea.game.",
-        "com.ea.gp.",
-        "com.gameloft.",
         "com.miniclip.",
-        "com.playrix.",
         "com.zynga.",
+        "com.playrix.",
         "com.rovio.",
-        "com.halfbrick.",
-        "com.epicgames.",
-        "com.voodoo.",
-        "com.outfit7.",
-        "com.mobile.legends",
+        "com.kabam.",
         "com.netease.",
-        "com.wb.goog.",
-        "com.rockstargames.",
-        "com.fingersoft.",
-        "com.nekki.",
-        "com.madfingergames.",
-        "com.firsttouchgames.",
-        "com.nintendo.",
-        "com.nianticlabs.",
-        "jp.konami.",
-        "com.bandainamcoent."
+        "com.garena.",
+        "com.mobile.legends"
     )
 
-    private val KNOWN_GAME_TOKENS = listOf(
-        ".game.",
-        ".games.",
-        "ludo",
-        "chess",
-        "sudoku",
-        "solitaire",
-        "minecraft",
-        "fortnite",
-        "valorant",
-        "freefire",
-        "brawlstars",
-        "clashroyale",
-        "clashofclans",
-        "subwaysurf",
-        "candycrush",
-        "amongus",
-        "genshin"
+    private val KNOWN_GAME_PACKAGES = setOf(
+        "com.dts.freefireth",
+        "com.dts.freefiremax",
+        "com.supercell.brawlstars",
+        "com.supercell.clashroyale",
+        "com.supercell.clashofclans",
+        "com.roblox.client",
+        "com.mojang.minecraftpe",
+        "com.innersloth.spacemafia",
+        "com.kiloo.subwaysurf",
+        "com.imangi.templerun2",
+        "com.ludo.king"
     )
 
     fun isKnownGamePackageHeuristic(packageName: String?): Boolean {
-        val pkg = packageName?.trim()?.lowercase().orEmpty()
-        if (pkg.isBlank()) return false
-        if (pkg.startsWith("com.android.") || pkg.startsWith("com.google.android.gms")) return false
-        if (KNOWN_GAME_PACKAGE_PREFIXES.any { pkg.startsWith(it) }) return true
-        return KNOWN_GAME_TOKENS.any { pkg.contains(it) }
+        val clean = packageName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (clean.isBlank()) return false
+        if (clean in KNOWN_GAME_PACKAGES) return true
+        return KNOWN_GAME_PREFIXES.any { clean.startsWith(it) }
     }
 
     @Suppress("DEPRECATION")
-    fun isApplicationInfoGame(info: ApplicationInfo): Boolean {
+    fun isApplicationInfoGame(info: ApplicationInfo?): Boolean {
+        if (info == null) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && info.category == ApplicationInfo.CATEGORY_GAME) {
             return true
         }
@@ -105,35 +84,5 @@ object GameAppDetector {
             return true
         }
         return isKnownGamePackageHeuristic(info.packageName)
-    }
-
-    fun isAndroidGamePackage(context: Context, packageName: String?): Boolean {
-        val clean = packageName?.trim().orEmpty()
-        if (clean.isBlank() || clean == context.packageName) return false
-        if (isKnownGamePackageHeuristic(clean)) return true
-        return try {
-            val info = context.packageManager.getApplicationInfo(clean, 0)
-            isApplicationInfoGame(info)
-        } catch (_: PackageManager.NameNotFoundException) {
-            false
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    fun discoverInstalledGamePackages(context: Context): Set<String> {
-        val pm = context.packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
-        val detected = linkedSetOf<String>()
-        for (item in resolved) {
-            val appInfo = item.activityInfo?.applicationInfo ?: continue
-            val pkg = appInfo.packageName ?: continue
-            if (pkg == context.packageName) continue
-            if (isApplicationInfoGame(appInfo)) {
-                detected.add(pkg)
-            }
-        }
-        return detected
     }
 }
