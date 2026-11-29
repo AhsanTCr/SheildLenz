@@ -1871,8 +1871,6 @@ private fun ParentRemoteSettingsContent(
     var studyModeDurationMinutes by remember(currentRemote) { mutableIntStateOf(currentRemote.studyModeDurationMinutes) }
     var studySoftWarningSeconds by remember(currentRemote) { mutableIntStateOf(currentRemote.studySoftWarningSeconds) }
     var studyAllowedPackages by remember(currentRemote) { mutableStateOf(currentRemote.studyAllowedPackages) }
-    var smartSafeSearchEnabled by remember(currentRemote) { mutableStateOf(currentRemote.smartSafeSearchEnabled) }
-    var safeSearchPacks by remember(currentRemote) { mutableStateOf(currentRemote.safeSearchPacks) }
     var discreetBlockingScreenMode by remember(currentRemote) { mutableStateOf(currentRemote.discreetBlockingScreenMode) }
 
     var showBudgetAppPicker by remember { mutableStateOf(false) }
@@ -2294,8 +2292,8 @@ private fun ParentRemoteSettingsContent(
                     studyModeDurationMinutes = studyModeDurationMinutes,
                     studySoftWarningSeconds = studySoftWarningSeconds,
                     studyAllowedPackages = studyAllowedPackages,
-                    smartSafeSearchEnabled = smartSafeSearchEnabled,
-                    safeSearchPacks = safeSearchPacks,
+                    smartSafeSearchEnabled = currentRemote.smartSafeSearchEnabled,
+                    safeSearchPacks = currentRemote.safeSearchPacks,
                     discreetBlockingScreenMode = discreetBlockingScreenMode
                 )
             )
