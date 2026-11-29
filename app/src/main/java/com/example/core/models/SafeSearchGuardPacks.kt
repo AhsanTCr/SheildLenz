@@ -44,12 +44,18 @@ enum class SafeSearchPack(
         subtitle = "Stops web proxies, filter bypassers & anonymous mirror searches",
         keywords = setOf(
             "web proxy", "unblock websites", "school unblocker", "croxyproxy",
-            "proxy site", "bypass filter", "free vpn proxy", "mirror site",
-            "tor browser download"
+            "blockaway", "proxyium", "proxysite", "rammerhead", "holy unblocker",
+            "ultraviolet proxy", "proxy site", "bypass filter", "free vpn proxy",
+            "mirror site", "tor browser download", "online proxy browser", "anonymous web proxy"
         ),
         domains = setOf(
-            "croxyproxy.com", "proxysite.com", "hidemyass.com", "kproxy.com",
-            "whoer.net", "blockaway.net"
+            "croxyproxy.com", "croxyproxy.net", "croxy.network", "croxy.org",
+            "proxysite.com", "proxysite.cloud", "proxyium.com", "hidemyass.com",
+            "kproxy.com", "whoer.net", "blockaway.net", "blockaway.org",
+            "4everproxy.com", "plainproxies.com", "filterbypass.me", "hide.me",
+            "hideme.be", "proxynova.com", "spys.one", "vpnbook.com",
+            "unblockit.ch", "unblockweb.co", "megaproxy.com", "proxify.com",
+            "rammerhead.org", "ultraviolet.network", "holy-unblocker.org", "shuttleproxy.com"
         )
     ),
     SHORTS_DISTRACTION(

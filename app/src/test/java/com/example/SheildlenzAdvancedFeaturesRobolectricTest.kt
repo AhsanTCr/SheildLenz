@@ -911,6 +911,7 @@ class SheildlenzAdvancedFeaturesRobolectricTest {
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("home_one_tap_features_strip"))
 
         // Enabling Bedtime removes it from the 6 tiles and rotates Anti-Tamper (home_one_tap_anti_tamper) in
+        composeRule.onNodeWithTag("home_one_tap_bedtime").performScrollTo()
         composeRule.onNodeWithTag("home_one_tap_bedtime").performClick()
         composeRule.waitForIdle()
         assertTrue(prefs.bedtimeEnabled.value)

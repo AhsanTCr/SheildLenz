@@ -34,6 +34,7 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.core.models.SecurityIncident
+import com.example.core.models.SystemPackageExemptions
 import com.example.core.notifications.AegisNotificationHelper
 import com.example.core.update.UpdateChecker
 import com.example.data.preferences.AegisPreferences
@@ -1156,7 +1157,9 @@ class AegisProtectionService : Service() {
         internal fun isZeroCostSkipPackage(activePackage: String?, ownPackage: String): Boolean {
             if (activePackage.isNullOrBlank()) return false
             val pkg = activePackage.lowercase()
-            return pkg == ownPackage.lowercase() || pkg in SAFE_SYSTEM_PACKAGES
+            return pkg == ownPackage.lowercase() ||
+                pkg in SAFE_SYSTEM_PACKAGES ||
+                SystemPackageExemptions.isAlwaysAllowedForPiqoraxOrSystem(pkg, ownPackage)
         }
 
         internal fun computeCaptureDimensionsForBounds(

@@ -1,6 +1,8 @@
 package com.example.ui.browser
 
+import android.app.PendingIntent
 import android.app.role.RoleManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,9 +14,15 @@ import androidx.core.graphics.drawable.IconCompat
 import com.example.ui.components.createSafeBrowserBrandBitmap
 import java.util.Locale
 
+data class HomePinResult(
+    val shortcutPromptRequested: Boolean,
+    val launcherAliasEnabled: Boolean
+)
+
 object HomeShortcutHelper {
 
     private const val SHORTCUT_BROWSER_ID = "sheildlenz_standalone_browser_v1"
+    private const val LAUNCHER_ALIAS_CLASS = "com.example.SakeAuraLauncherAlias"
 
     fun buildStandaloneBrowserIntent(
         context: Context,
@@ -37,12 +45,37 @@ object HomeShortcutHelper {
         }.getOrDefault(false)
     }
 
+    fun isLauncherAliasEnabled(context: Context): Boolean {
+        return runCatching {
+            val component = ComponentName(context, LAUNCHER_ALIAS_CLASS)
+            context.packageManager.getComponentEnabledSetting(component) ==
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        }.getOrDefault(false)
+    }
+
+    fun setLauncherAliasEnabled(context: Context, enabled: Boolean): Boolean {
+        return runCatching {
+            val component = ComponentName(context, LAUNCHER_ALIAS_CLASS)
+            val state = if (enabled) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            }
+            context.packageManager.setComponentEnabledSetting(
+                component,
+                state,
+                PackageManager.DONT_KILL_APP
+            )
+            true
+        }.getOrDefault(false)
+    }
+
     fun pushDynamicBrowserShortcut(context: Context): Boolean {
         return runCatching {
             val icon = IconCompat.createWithBitmap(createSafeBrowserBrandBitmap(sizePx = 256, isProUnlocked = true))
             val shortcut = ShortcutInfoCompat.Builder(context, SHORTCUT_BROWSER_ID)
-                .setShortLabel("Safe Browser")
-                .setLongLabel("Sheildlenz Browser")
+                .setShortLabel("SakeAura")
+                .setLongLabel("SakeAura Browser")
                 .setIcon(icon)
                 .setIntent(buildStandaloneBrowserIntent(context, NEW_TAB_INTERNAL_URL, forceNewTab = false))
                 .build()
@@ -50,18 +83,36 @@ object HomeShortcutHelper {
         }.getOrDefault(false)
     }
 
-    fun pinStandaloneBrowserToHome(context: Context): Boolean {
-        return runCatching {
+    fun pinStandaloneBrowserToHomeWithDetails(context: Context): HomePinResult {
+        val aliasEnabled = setLauncherAliasEnabled(context, true)
+        val pinned = runCatching {
             val icon = IconCompat.createWithBitmap(createSafeBrowserBrandBitmap(sizePx = 256, isProUnlocked = true))
             val shortcut = ShortcutInfoCompat.Builder(context, SHORTCUT_BROWSER_ID)
-                .setShortLabel("Safe Browser")
-                .setLongLabel("Sheildlenz Browser")
+                .setShortLabel("SakeAura")
+                .setLongLabel("SakeAura Browser")
                 .setIcon(icon)
                 .setIntent(buildStandaloneBrowserIntent(context, NEW_TAB_INTERNAL_URL, forceNewTab = false))
                 .build()
             runCatching { ShortcutManagerCompat.pushDynamicShortcut(context, shortcut) }
-            ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+            if (ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+                val callbackIntent = ShortcutManagerCompat.createShortcutResultIntent(context, shortcut)
+                val callbackSender = PendingIntent.getBroadcast(
+                    context,
+                    1042,
+                    callbackIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                ).intentSender
+                ShortcutManagerCompat.requestPinShortcut(context, shortcut, callbackSender)
+            } else {
+                false
+            }
         }.getOrDefault(false)
+        return HomePinResult(shortcutPromptRequested = pinned, launcherAliasEnabled = aliasEnabled)
+    }
+
+    fun pinStandaloneBrowserToHome(context: Context): Boolean {
+        val res = pinStandaloneBrowserToHomeWithDetails(context)
+        return res.shortcutPromptRequested || res.launcherAliasEnabled
     }
 
     fun pinWebsiteToHome(
@@ -84,7 +135,18 @@ object HomeShortcutHelper {
                 .setIcon(icon)
                 .setIntent(buildStandaloneBrowserIntent(context, cleanUrl, forceNewTab = true))
                 .build()
-            ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+            if (ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+                val callbackIntent = ShortcutManagerCompat.createShortcutResultIntent(context, shortcut)
+                val callbackSender = PendingIntent.getBroadcast(
+                    context,
+                    cleanUrl.hashCode(),
+                    callbackIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                ).intentSender
+                ShortcutManagerCompat.requestPinShortcut(context, shortcut, callbackSender)
+            } else {
+                false
+            }
         }.getOrDefault(false)
     }
 

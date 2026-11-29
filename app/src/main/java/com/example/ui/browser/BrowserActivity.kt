@@ -34,6 +34,7 @@ class BrowserActivity : ComponentActivity() {
         AegisSoundEffects.setEnabled(container.preferences.touchSoundsEnabled.value)
         AegisSoundEffects.setAutoSelectorEnabled(container.preferences.autoSoundSelectorEnabled.value)
         AegisSoundEffects.prewarm(applicationContext)
+        SakeAuraSitePreloader.prewarmEngine(applicationContext, container.preferences)
         pendingUrlState = extractTargetUrl(intent)
 
         enableEdgeToEdge(

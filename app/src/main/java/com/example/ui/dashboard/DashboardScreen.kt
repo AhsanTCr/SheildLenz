@@ -1363,7 +1363,7 @@ fun DashboardScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = "Safe Browser",
+                                            text = "SakeAura",
                                             color = AegisTextPrimary,
                                             fontSize = 15.5.sp,
                                             fontWeight = FontWeight.Bold,
@@ -1381,7 +1381,7 @@ fun DashboardScreen(
                                                 .padding(horizontal = 7.dp, vertical = 2.dp)
                                         ) {
                                             Text(
-                                                text = if (fullBrowserInstalled) "PRO" else "SAFE",
+                                                text = if (fullBrowserInstalled) "PRO" else "STRICT",
                                                 color = if (fullBrowserInstalled) AegisPurple else AegisPrimaryCyan,
                                                 fontSize = 9.5.sp,
                                                 fontWeight = FontWeight.Bold,
@@ -1392,9 +1392,9 @@ fun DashboardScreen(
                                     }
                                     Text(
                                         text = if (fullBrowserInstalled) {
-                                            "Chrome-style engine • Tabs & dual Shield"
+                                            "SakeAura Chrome engine • Fast preload & tabs"
                                         } else {
-                                            "Clean Chrome-style private browser"
+                                            "SakeAura fast strict Chrome-style browser"
                                         },
                                         color = AegisTextSecondary,
                                         fontSize = 11.5.sp,

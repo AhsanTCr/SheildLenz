@@ -97,6 +97,20 @@
             </intent-filter>
         </activity>
 
+        <!-- Optional Toggleable Home / App Drawer Icon for SakeAura -->
+        <activity-alias
+            android:name=".SakeAuraLauncherAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_round"
+            android:label="@string/browser_app_name"
+            android:targetActivity=".ui.browser.BrowserActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Standalone Time-Based Blocker Full-Screen Lock Activity -->
         <activity
             android:name=".timeblocker.ui.TimeBlockLockActivity"

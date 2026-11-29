@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
         AegisSoundEffects.setEnabled(container.preferences.touchSoundsEnabled.value)
         AegisSoundEffects.setAutoSelectorEnabled(container.preferences.autoSoundSelectorEnabled.value)
         AegisSoundEffects.prewarm(this.applicationContext)
+        com.example.ui.browser.SakeAuraSitePreloader.prewarmEngine(this.applicationContext, container.preferences)
         // Silently check latest GitHub release vs current app version on startup & pre-download at 100 KB/s
         UpdateChecker.startCheckForUpdates(this, showUpToDatePopup = false)
         enableEdgeToEdge(

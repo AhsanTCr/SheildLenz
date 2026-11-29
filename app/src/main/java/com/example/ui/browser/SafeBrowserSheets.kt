@@ -33,15 +33,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddHome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
@@ -116,6 +121,8 @@ internal fun SpeedDialNewTabCanvas(
     isProUnlocked: Boolean,
     searchEngine: BrowserSearchEngine,
     bookmarks: List<SafeBookmark>,
+    homeUrl: String = "",
+    preloadedSites: List<PreloadedSiteEntry> = emptyList(),
     isShieldActive: Boolean,
     onSearchOrUrlSubmit: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -149,9 +156,9 @@ internal fun SpeedDialNewTabCanvas(
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = if (isIncognito) "Incognito Private Tab" else "Sheildlenz Browser",
+                text = if (isIncognito) "SakeAura Incognito" else "SakeAura",
                 color = if (isIncognito) IncognitoIndigo else AegisTextPrimary,
-                fontSize = 20.sp,
+                fontSize = 21.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = ClassicalDisplayFont
             )
@@ -159,12 +166,12 @@ internal fun SpeedDialNewTabCanvas(
             Text(
                 text = if (isIncognito) {
                     if (isShieldActive) {
-                        "No local history saved • Sheildlenz safety rules active"
+                        "No local history saved • Always-on SakeAura strict guard"
                     } else {
-                        "No local history saved • Quiet auto-close guard active"
+                        "No local history saved • Strict proxy & adult filter active"
                     }
                 } else {
-                    "Search privately with ${searchEngine.displayName} • Speed Dial"
+                    "Fast private search with ${searchEngine.displayName} • Strict Guard ON"
                 },
                 color = if (isIncognito) IncognitoAccent else AegisTextSecondary,
                 fontSize = 11.5.sp,
@@ -252,6 +259,100 @@ internal fun SpeedDialNewTabCanvas(
                         .testTag("speed_dial_go_button")
                 ) {
                     Text("Go", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        val readyPreloads = remember(preloadedSites, homeUrl) {
+            preloadedSites.filter { it.status == PreloadedSiteEntry.STATUS_READY }
+        }
+        if (homeUrl.isNotBlank() || readyPreloads.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "INSTANT PRELOADED & HOME SITES",
+                    color = AegisEmeraldTeal,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp
+                )
+                if (homeUrl.isNotBlank()) {
+                    val matchedReady = readyPreloads.firstOrNull { it.url == homeUrl }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.2.dp, AegisEmeraldTeal.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                AegisSoundEffects.playTap(context)
+                                onSearchOrUrlSubmit(homeUrl)
+                            }
+                            .testTag("speed_dial_home_site_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.Home, contentDescription = null, tint = AegisPrimaryCyan, modifier = Modifier.size(18.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = matchedReady?.title?.ifBlank { "Home Website" } ?: "My Home Website",
+                                    color = AegisTextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (matchedReady != null) {
+                                        "Instant Cached (${matchedReady.cachedFilesCount} files) • $homeUrl"
+                                    } else {
+                                        homeUrl
+                                    },
+                                    color = AegisEmeraldTeal,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(Icons.Default.Bolt, contentDescription = "Instant Open", tint = AegisChampagneGold, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                readyPreloads.filterNot { it.url == homeUrl }.take(3).forEach { site ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.White.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, AegisCardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                AegisSoundEffects.playTap(context)
+                                onSearchOrUrlSubmit(site.url)
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, tint = AegisEmeraldTeal, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "${site.title} • ${SakeAuraSitePreloader.formatBytes(site.totalBytes)}",
+                                color = AegisTextPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text("INSTANT", color = AegisEmeraldTeal, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
@@ -694,10 +795,19 @@ internal fun BrowserSettingsFullDialog(
     popupsBlocked: Boolean,
     javaScriptEnabled: Boolean,
     desktopDefault: Boolean,
-    blockAdult: Boolean,
+    homeUrl: String,
+    currentPageUrl: String,
+    preloadAutoSync: Boolean,
+    preloadedSites: List<PreloadedSiteEntry>,
+    homeAliasEnabled: Boolean,
     chromeCachedCount: Int,
     sitePermissionsJson: String,
     onSearchEngineChanged: (BrowserSearchEngine) -> Unit,
+    onSaveHomeAndPreload: (url: String, setAsHome: Boolean) -> Unit,
+    onSyncPreloadedSitesNow: () -> Unit,
+    onRemovePreloadedSite: (String) -> Unit,
+    onOpenPreloadedSite: (String) -> Unit,
+    onToggleHomeAlias: (Boolean) -> Unit,
     onReCacheChrome: () -> Unit,
     onImportChrome: () -> Unit,
     onRequestDefaultBrowser: () -> Unit,
@@ -709,6 +819,13 @@ internal fun BrowserSettingsFullDialog(
 ) {
     val parsedPermissions = remember(sitePermissionsJson) {
         BrowserPermissionsStore.parseSitePermissions(sitePermissionsJson).values.toList()
+    }
+    var pickedSiteInput by remember(homeUrl, currentPageUrl) {
+        mutableStateOf(
+            homeUrl.ifBlank {
+                currentPageUrl.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }.orEmpty()
+            }
+        )
     }
 
     AlertDialog(
@@ -729,7 +846,7 @@ internal fun BrowserSettingsFullDialog(
             ) {
                 SafeBrowserBrandIcon(size = 28.dp, isProUnlocked = true)
                 Text(
-                    text = "Safe Browser Settings",
+                    text = "SakeAura Settings",
                     fontFamily = ClassicalDisplayFont,
                     fontWeight = FontWeight.Bold,
                     color = AegisTextPrimary
@@ -740,10 +857,208 @@ internal fun BrowserSettingsFullDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 300.dp)
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Always-On Strict Guard Status Banner (replaces removable adult toggle)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, AegisEmeraldTeal.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("browser_strict_guard_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = AegisEmeraldTeal, modifier = Modifier.size(18.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Always-On Strict Guard (Locked ON)",
+                                color = AegisTextPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Adult sites, gambling, web proxies & DoH bypasses are permanently blocked in SakeAura.",
+                                color = AegisTextSecondary,
+                                fontSize = 10.sp,
+                                lineHeight = 13.sp
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = AegisCardBorder)
+                Text(
+                    text = "Home & Backend Instant-Open Site",
+                    color = AegisPurple,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("browser_preload_section"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = pickedSiteInput,
+                        onValueChange = { pickedSiteInput = it },
+                        placeholder = { Text("https://classroom.google.com", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("browser_home_preload_input"),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.White,
+                            unfocusedContainerColor = Color.White
+                        )
+                    )
+                    if (currentPageUrl.startsWith("http://", true) || currentPageUrl.startsWith("https://", true)) {
+                        OutlinedButton(
+                            onClick = { pickedSiteInput = currentPageUrl },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 38.dp)
+                        ) {
+                            Text(
+                                text = "Use Current Page (${android.net.Uri.parse(currentPageUrl).host ?: currentPageUrl})",
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (pickedSiteInput.isNotBlank()) {
+                                    onSaveHomeAndPreload(pickedSiteInput, true)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AegisPrimaryCyan, contentColor = AegisOnPrimaryWhite),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("browser_save_home_preload_button")
+                        ) {
+                            Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Set Home & Cache", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (pickedSiteInput.isNotBlank()) {
+                                    onSaveHomeAndPreload(pickedSiteInput, false)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("browser_add_preload_only_button")
+                        ) {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Preload Site", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                    SettingsToggleRow(
+                        title = "Auto-Sync Picked Sites in Backend",
+                        checked = preloadAutoSync,
+                        tag = "browser_setting_preload_autosync",
+                        onCheckedChange = { preferences.setBrowserPreloadAutoSync(it) }
+                    )
+                    if (preloadedSites.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Cached Sites (${preloadedSites.size})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AegisTextPrimary
+                            )
+                            OutlinedButton(
+                                onClick = onSyncPreloadedSitesNow,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Sync Now", fontSize = 10.sp)
+                            }
+                        }
+                        preloadedSites.take(5).forEach { site ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White,
+                                border = BorderStroke(1.dp, if (site.isHomeSite) AegisPrimaryCyan else AegisCardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { onOpenPreloadedSite(site.url) }
+                                    ) {
+                                        Text(
+                                            text = (if (site.isHomeSite) "Home • " else "") + site.title,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AegisTextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val statusDetail = when (site.status) {
+                                            PreloadedSiteEntry.STATUS_READY ->
+                                                "Ready • ${site.cachedFilesCount} files • ${SakeAuraSitePreloader.formatBytes(site.totalBytes)}"
+                                            PreloadedSiteEntry.STATUS_DOWNLOADING -> "Downloading in backend..."
+                                            PreloadedSiteEntry.STATUS_QUEUED -> "Queued for backend download..."
+                                            PreloadedSiteEntry.STATUS_BLOCKED -> "Blocked by Strict Guard"
+                                            else -> "Tap Sync to retry"
+                                        }
+                                        Text(
+                                            text = statusDetail,
+                                            fontSize = 10.sp,
+                                            color = if (site.status == PreloadedSiteEntry.STATUS_READY) AegisEmeraldTeal else AegisPurple,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onOpenPreloadedSite(site.url) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Default.OpenInNew, contentDescription = "Open ${site.title}", tint = AegisPrimaryCyan, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { onRemovePreloadedSite(site.url) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Remove ${site.title}", tint = AegisTextSecondary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = AegisCardBorder)
                 Text(
                     text = "Search Engine",
                     color = AegisPurple,
@@ -818,10 +1133,10 @@ internal fun BrowserSettingsFullDialog(
                     onCheckedChange = { preferences.setBrowserDesktopModeDefault(it) }
                 )
                 SettingsToggleRow(
-                    title = "Block Adult Content",
-                    checked = blockAdult,
-                    tag = "browser_setting_adult",
-                    onCheckedChange = { preferences.setBlockExplicitAdult(it) }
+                    title = "Show SakeAura on Home & App Drawer",
+                    checked = homeAliasEnabled,
+                    tag = "browser_setting_home_alias",
+                    onCheckedChange = onToggleHomeAlias
                 )
 
                 HorizontalDivider(color = AegisCardBorder)
@@ -1171,4 +1486,101 @@ internal fun clearAllBrowserSessionData(
         webView?.clearFormData()
     }
     Toast.makeText(context, "Cleared browsing history, cookies & site permissions", Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+internal fun ChromeImportGuidedDialog(
+    hasGrantedFolder: Boolean,
+    onAutoScanNow: () -> Unit,
+    onGrantFolderAccess: () -> Unit,
+    onPickExportedFile: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AegisLavenderSoft,
+        modifier = Modifier
+            .vipAnimatedCorners(
+                cornerRadius = 22.dp,
+                accentStart = AegisPrimaryCyan,
+                accentEnd = AegisPurple,
+                strokeWidth = 1.8.dp
+            )
+            .testTag("chrome_import_guided_dialog"),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.FileOpen, contentDescription = null, tint = AegisPurple)
+                Text(
+                    text = "Import Chrome to SakeAura",
+                    fontFamily = ClassicalDisplayFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = AegisTextPrimary
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Android isolates Chrome's internal /data/data folder from other apps. Export bookmarks once in Chrome (⋮ → Bookmarks → Export) to Downloads, then SakeAura will auto-discover them.",
+                    color = AegisTextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontFamily = ClassicalBodyFont
+                )
+                Button(
+                    onClick = onAutoScanNow,
+                    colors = ButtonDefaults.buttonColors(containerColor = AegisPrimaryCyan, contentColor = AegisOnPrimaryWhite),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("chrome_import_autoscan_button")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Auto-Scan Readable Folders", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onGrantFolderAccess,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("chrome_import_grant_folder_button")
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp), tint = AegisPurple)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (hasGrantedFolder) "Update Granted Folder" else "Grant Downloads Folder Access",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+                OutlinedButton(
+                    onClick = onPickExportedFile,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("chrome_import_pick_file_button")
+                ) {
+                    Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp), tint = AegisEmeraldTeal)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Pick Exported File (bookmarks.html)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = AegisPurple, contentColor = AegisOnPrimaryWhite)
+            ) {
+                Text("Close")
+            }
+        }
+    )
 }

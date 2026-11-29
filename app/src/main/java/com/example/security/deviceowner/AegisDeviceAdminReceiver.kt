@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.UserManager
 import android.util.Log
+import com.example.core.models.SystemPackageExemptions
 import com.example.di.AegisContainer
 import com.example.monitoring.accessibility.AegisAccessibilityService
 
@@ -118,11 +119,7 @@ class AegisDeviceAdminReceiver : DeviceAdminReceiver() {
                 return false
             }
 
-            if (packageName == context.packageName ||
-                packageName == "android" ||
-                packageName == "com.android.systemui" ||
-                packageName == "com.android.settings"
-            ) {
+            if (SystemPackageExemptions.isAlwaysAllowedForPiqoraxOrSystem(packageName, context.packageName)) {
                 Log.w(TAG, "Exempted critical package from suspension: $packageName")
                 return false
             }

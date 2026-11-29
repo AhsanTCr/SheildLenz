@@ -11,9 +11,9 @@
     <string name="section_bedtime_budgets">Bedtime &amp; App Budgets</string>
     <string name="section_app_language">App Language</string>
     <string name="about_gpl_title">Open-Source License (GPL v3)</string>
-    <string name="browser_app_name">Safe Browser</string>
-    <string name="widget_sheildlenz_description">Sheildlenz Shield status and 1-tap Safe Browser launcher</string>
-    <string name="widget_open_browser">Open Browser</string>
+    <string name="browser_app_name">SakeAura</string>
+    <string name="widget_sheildlenz_description">Sheildlenz Shield status and 1-tap SakeAura browser launcher</string>
+    <string name="widget_open_browser">Open SakeAura</string>
     <string name="widget_shield_label">Open Shield</string>
     <string name="widget_timer_ready_subtitle">24/7 Protection Timer</string>
     <string name="service_protection_description">On-device TFLite screen protection monitor checking visual frames strictly locally on device.</string>

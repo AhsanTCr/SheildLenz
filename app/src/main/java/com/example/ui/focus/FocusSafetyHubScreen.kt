@@ -206,7 +206,7 @@ fun FocusSafetyHubScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Security,
-                                    contentDescription = "Safe Browser Sandbox",
+                                    contentDescription = "SakeAura Browser",
                                     tint = AegisPrimaryCyan,
                                     modifier = Modifier.size(22.dp)
                                 )
@@ -214,14 +214,14 @@ fun FocusSafetyHubScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Launch Safe Browser Sandbox",
+                                    text = "Launch SakeAura Browser",
                                     color = AegisTextPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = ClassicalDisplayFont
                                 )
                                 Text(
-                                    text = "Filtered web browsing with Safe DNS & local blocklists",
+                                    text = "Fast Chrome-style SakeAura with Safe DNS & strict guard",
                                     color = AegisTextSecondary,
                                     fontSize = 11.5.sp,
                                     fontFamily = ClassicalBodyFont

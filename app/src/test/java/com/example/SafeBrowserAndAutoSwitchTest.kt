@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.alerts.DiscreetAlertFormatter
@@ -354,6 +355,8 @@ class SafeBrowserAndAutoSwitchTest {
         composeRule.onNodeWithTag("safe_browser_settings_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("browser_setting_safesearch").assertDoesNotExist()
+        composeRule.onNodeWithTag("browser_setting_adult").assertDoesNotExist()
+        composeRule.onNodeWithTag("browser_strict_guard_badge").assertIsDisplayed()
         composeRule.onNodeWithTag("browser_settings_close_button").assertIsDisplayed()
         composeRule.onNodeWithTag("browser_settings_close_button").performClick()
         composeRule.waitForIdle()

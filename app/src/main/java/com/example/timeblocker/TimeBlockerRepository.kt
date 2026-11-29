@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.util.Log
+import com.example.core.models.SystemPackageExemptions
 import com.example.timeblocker.data.ProcessedPassNonceEntity
 import com.example.timeblocker.data.TimeBlockedAppEntity
 import com.example.timeblocker.data.TimeBlockerDao
@@ -191,7 +192,7 @@ class TimeBlockerRepository(
         windowMinutes: Int
     ) {
         val cleanPkg = packageName.trim()
-        if (cleanPkg.isBlank() || cleanPkg == appContext.packageName) return
+        if (cleanPkg.isBlank() || SystemPackageExemptions.isAlwaysAllowedForPiqoraxOrSystem(cleanPkg, appContext.packageName)) return
 
         val safeAllowanceMins = allowanceMinutes.coerceIn(1, 180)
         val safeWindowMins = windowMinutes.coerceIn(safeAllowanceMins, 24 * 60)
@@ -434,7 +435,7 @@ class TimeBlockerRepository(
 
     fun evaluatePackageAccess(packageName: String): TimeBlockDecision {
         val cleanPkg = packageName.trim()
-        if (cleanPkg.isBlank()) {
+        if (cleanPkg.isBlank() || SystemPackageExemptions.isAlwaysAllowedForPiqoraxOrSystem(cleanPkg, appContext.packageName)) {
             return TimeBlockerEngine.evaluate(null, clock.elapsedRealtime())
         }
         synchronized(stateLock) {

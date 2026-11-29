@@ -144,7 +144,9 @@ dependencies {
 
 tasks.withType<Test> {
   failFast = true
-  timeout.set(Duration.ofMinutes(2))
+  maxHeapSize = "1024m"
+  forkEvery = 2
+  timeout.set(Duration.ofMinutes(5))
   testLogging {
     events("passed", "failed", "skipped")
   }

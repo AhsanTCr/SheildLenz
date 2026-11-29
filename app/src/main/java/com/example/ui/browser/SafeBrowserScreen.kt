@@ -6,7 +6,9 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -19,9 +21,11 @@ import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -74,6 +78,7 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Print
@@ -103,6 +108,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -119,7 +125,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -141,12 +146,9 @@ import com.example.data.preferences.AegisPreferences
 import com.example.data.repository.BlockedDnsLogRepository
 import com.example.data.repository.ProtectionRepository
 import com.example.services.protection.AegisLockdownService
-import com.example.ui.components.CyberCard
-import com.example.ui.components.CyberCardTone
 import com.example.ui.components.SafeBrowserBrandIcon
 import com.example.ui.components.SheildlenzBackdrop
 import com.example.ui.components.vipAnimatedCorners
-import com.example.ui.theme.AegisCardBackground
 import com.example.ui.theme.AegisCardBorder
 import com.example.ui.theme.AegisChampagneGold
 import com.example.ui.theme.AegisChampagneSoft
@@ -158,15 +160,17 @@ import com.example.ui.theme.AegisLavenderSoft
 import com.example.ui.theme.AegisOnPrimaryWhite
 import com.example.ui.theme.AegisPrimaryCyan
 import com.example.ui.theme.AegisPurple
-import com.example.ui.theme.AegisSurfaceElevated
 import com.example.ui.theme.AegisTextPrimary
 import com.example.ui.theme.AegisTextSecondary
 import com.example.ui.theme.AegisWarningAmber
 import com.example.ui.theme.ClassicalBodyFont
 import com.example.ui.theme.ClassicalDisplayFont
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicReference
 
 private data class PendingSitePermissionPrompt(
     val origin: String,
@@ -212,6 +216,11 @@ fun SafeBrowserScreen(
     val popupsBlocked by preferences.browserPopupsBlocked.collectAsState()
     val javaScriptEnabled by preferences.browserJavaScriptEnabled.collectAsState()
     val sitePermissionsJson by preferences.browserSitePermissionsJson.collectAsState()
+    val homeUrl by preferences.browserHomeUrl.collectAsState()
+    val preloadedSitesJson by preferences.browserPreloadedSitesJson.collectAsState()
+    val preloadAutoSync by preferences.browserPreloadAutoSync.collectAsState()
+    val homeAliasEnabledPref by preferences.browserLauncherAliasEnabled.collectAsState()
+    val chromeImportTreeUri by preferences.chromeImportTreeUri.collectAsState()
     val masterPowerEnabled by preferences.masterPowerEnabled.collectAsState()
     val shieldDesiredActive by preferences.isShieldDesiredActive.collectAsState()
     val studyModeActive by preferences.studyModeEnabled.collectAsState()
@@ -223,51 +232,113 @@ fun SafeBrowserScreen(
     val latestDiscreetMode by rememberUpdatedState(discreetMode)
     val latestCustomDomains by rememberUpdatedState(customDomains)
     val latestCustomKeywords by rememberUpdatedState(customKeywords)
-    val latestBlockAdult by rememberUpdatedState(blockAdult)
-    val latestBlockGambling by rememberUpdatedState(blockGambling)
-    val latestSmartSafe by rememberUpdatedState(smartSafeActive)
     val latestPacks by rememberUpdatedState(safeSearchPacks)
-    val latestAdBlock by rememberUpdatedState(adBlockEnabled)
     val latestSitePermissionsJson by rememberUpdatedState(sitePermissionsJson)
 
     val bookmarks = remember(bookmarksJson) { SafeBrowserFilterHelper.deserializeBookmarks(bookmarksJson) }
     val historyEntries = remember(historyJson) { SafeBrowserFilterHelper.deserializeHistory(historyJson) }
     val downloadItems = remember(downloadsJson) { SafeBrowserFilterHelper.deserializeDownloads(downloadsJson) }
+    val preloadedSites = remember(preloadedSitesJson) {
+        SakeAuraSitePreloader.deserializePreloadedSites(preloadedSitesJson)
+    }
 
     var isDefaultBrowserHeld by remember { mutableStateOf(HomeShortcutHelper.isDefaultBrowserRoleHeld(context)) }
+    var homeAliasActive by remember {
+        mutableStateOf(homeAliasEnabledPref || HomeShortcutHelper.isLauncherAliasEnabled(context))
+    }
+
+    LaunchedEffect(Unit) {
+        SakeAuraSitePreloader.prewarmEngine(context, preferences)
+        HomeShortcutHelper.pushDynamicBrowserShortcut(context)
+    }
+
+    val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+    val webViewPool = remember { LinkedHashMap<String, WebView>() }
+
     DisposableEffect(lifecycleOwner, context) {
         val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                isDefaultBrowserHeld = HomeShortcutHelper.isDefaultBrowserRoleHeld(context)
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isDefaultBrowserHeld = HomeShortcutHelper.isDefaultBrowserRoleHeld(context)
+                    homeAliasActive = preferences.browserLauncherAliasEnabled.value ||
+                        HomeShortcutHelper.isLauncherAliasEnabled(context)
+                    runCatching { webViewHolder[0]?.onResume() }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    runCatching { webViewHolder[0]?.onPause() }
+                    runCatching { CookieManager.getInstance().flush() }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    var tabs by remember {
-        mutableStateOf(
-            listOf(
-                BrowserTabState(
-                    title = "Safe Search",
-                    url = searchEngine.homeUrl,
-                    desktopMode = desktopDefault
-                )
+    val initialSession = remember {
+        val restored = SafeBrowserFilterHelper.deserializeTabs(preferences.browserOpenTabsJson.value)
+        val configuredHome = preferences.browserHomeUrl.value.trim()
+        if (restored.isNotEmpty()) {
+            val savedActive = preferences.browserActiveTabId.value
+            val targetId = restored.firstOrNull { it.id == savedActive }?.id ?: restored.first().id
+            restored to targetId
+        } else if (configuredHome.isNotBlank() &&
+            (configuredHome.startsWith("http://", true) || configuredHome.startsWith("https://", true))
+        ) {
+            val host = runCatching { Uri.parse(configuredHome).host?.removePrefix("www.") }.getOrNull() ?: "Home"
+            val t = BrowserTabState(
+                title = host,
+                url = configuredHome,
+                desktopMode = desktopDefault,
+                isNewTabPage = false
+            )
+            listOf(t) to t.id
+        } else {
+            val t = BrowserTabState(
+                title = "SakeAura",
+                url = searchEngine.homeUrl,
+                desktopMode = desktopDefault
+            )
+            listOf(t) to t.id
+        }
+    }
+    var tabs by remember { mutableStateOf(initialSession.first) }
+    var activeTabId by remember { mutableStateOf(initialSession.second) }
+    val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+
+    LaunchedEffect(tabs, activeTabId) {
+        val serialized = SafeBrowserFilterHelper.serializeTabs(tabs)
+        val persistActiveId = tabs.firstOrNull { it.id == activeTabId && !it.isIncognito }?.id
+            ?: tabs.firstOrNull { !it.isIncognito }?.id.orEmpty()
+        preferences.setBrowserOpenTabsSession(serialized, persistActiveId)
+    }
+
+    val filterSnapshotRef = remember { AtomicReference(BrowserFilterSnapshot()) }
+    SideEffect {
+        filterSnapshotRef.set(
+            BrowserFilterSnapshot(
+                isSheildlenzActive = isSheildlenzActive,
+                discreetMode = discreetMode,
+                customDomains = customDomains,
+                customKeywords = customKeywords,
+                safeSearchPacks = safeSearchPacks,
+                adBlockEnabled = adBlockEnabled,
+                sitePermissionsJson = sitePermissionsJson,
+                activeTabId = activeTab.id,
+                isIncognito = activeTab.isIncognito
             )
         )
     }
-    var activeTabId by remember { mutableStateOf(tabs.first().id) }
-    val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
 
     var urlInput by remember(activeTab.id) {
         mutableStateOf(if (activeTab.isNewTabPage) "" else activeTab.url)
     }
     var blockedState by remember { mutableStateOf<BlockedState?>(null) }
+    var pageLoadError by remember(activeTab.id) { mutableStateOf<Pair<String, String>?>(null) }
     var quietNoticeBanner by remember { mutableStateOf<String?>(null) }
     var activeSheet by remember { mutableStateOf(BrowserDrawerSheet.NONE) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
-    val webViewHolder = remember { arrayOfNulls<WebView>(1) }
     var defaultUserAgent by remember { mutableStateOf<String?>(null) }
     var webViewRecoveryEpoch by remember { mutableIntStateOf(0) }
     var lastRendererCrashElapsedMs by remember { mutableLongStateOf(0L) }
@@ -280,6 +351,7 @@ fun SafeBrowserScreen(
     var showTabGridDialog by remember { mutableStateOf(false) }
     var showSitePermissionsDialog by remember { mutableStateOf(false) }
     var showBrowserSettingsDialog by remember { mutableStateOf(false) }
+    var showChromeImportGuidedDialog by remember { mutableStateOf(false) }
 
     var pendingFileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var pendingSitePrompt by remember { mutableStateOf<PendingSitePermissionPrompt?>(null) }
@@ -314,6 +386,48 @@ fun SafeBrowserScreen(
         }
     }
 
+    fun destroyPooledWebView(tabId: String) {
+        val removed = webViewPool.remove(tabId) ?: return
+        if (webViewHolder[0] === removed) {
+            webViewHolder[0] = null
+        }
+        runCatching {
+            removed.stopLoading()
+            removed.webChromeClient = null
+            (removed.parent as? ViewGroup)?.removeView(removed)
+            removed.removeAllViews()
+            removed.destroy()
+        }
+    }
+
+    fun runChromeAutoImport(showPromptIfEmpty: Boolean) {
+        scope.launch {
+            val scanRes = withContext(Dispatchers.IO) {
+                ChromeComponentCacheManager.autoScanAndImportChromeExports(context, preferences)
+            }
+            when {
+                scanRes.importedCount > 0 -> {
+                    showChromeImportGuidedDialog = false
+                    Toast.makeText(
+                        context,
+                        "Auto-imported ${scanRes.importedCount} Chrome bookmarks (${scanRes.foundFilesCount} files scanned)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                scanRes.foundFilesCount > 0 -> {
+                    showChromeImportGuidedDialog = false
+                    Toast.makeText(context, "Chrome bookmarks are already up to date", Toast.LENGTH_SHORT).show()
+                }
+                showPromptIfEmpty -> {
+                    showChromeImportGuidedDialog = true
+                }
+                else -> {
+                    Toast.makeText(context, "No Chrome export files found yet in accessible folders", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     val chromeFileImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -329,7 +443,8 @@ fun SafeBrowserScreen(
                         val merged = parsed.filterNot { existingUrls.contains(it.url) } + existing
                         preferences.setBrowserBookmarksJson(SafeBrowserFilterHelper.serializeBookmarks(merged))
                         preferences.setChromeImportedFileCount(preferences.chromeImportedFileCount.value + parsed.size)
-                        Toast.makeText(context, "Imported ${parsed.size} Chrome bookmarks", Toast.LENGTH_SHORT).show()
+                        showChromeImportGuidedDialog = false
+                        Toast.makeText(context, "Imported ${parsed.size} Chrome bookmarks to SakeAura", Toast.LENGTH_SHORT).show()
                     } else {
                         Toast.makeText(context, "No valid Chrome bookmarks found in selected file", Toast.LENGTH_SHORT).show()
                     }
@@ -337,6 +452,19 @@ fun SafeBrowserScreen(
             }.onFailure {
                 Toast.makeText(context, "Unable to read selected Chrome file", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    val chromeFolderTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            runCatching {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                context.contentResolver.takePersistableUriPermission(treeUri, flags)
+            }
+            preferences.setChromeImportTreeUri(treeUri.toString())
+            runChromeAutoImport(showPromptIfEmpty = false)
         }
     }
 
@@ -363,7 +491,7 @@ fun SafeBrowserScreen(
         isDefaultBrowserHeld = HomeShortcutHelper.isDefaultBrowserRoleHeld(context)
         Toast.makeText(
             context,
-            if (isDefaultBrowserHeld) "Sheildlenz is now your Default Browser" else "Default browser preference updated",
+            if (isDefaultBrowserHeld) "SakeAura is now your Default Browser" else "Default browser preference updated",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -391,17 +519,20 @@ fun SafeBrowserScreen(
                 )
             }
         }.onFailure {
-            Toast.makeText(context, "Open system Default Apps settings to pick Sheildlenz", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Open system Default Apps settings to pick SakeAura", Toast.LENGTH_SHORT).show()
         }
     }
 
     fun triggerPinStandaloneBrowser() {
-        val triggered = HomeShortcutHelper.pinStandaloneBrowserToHome(context)
-        Toast.makeText(
-            context,
-            if (triggered) "Add Sheildlenz Browser icon via your Home Screen prompt" else "Pinned shortcut created in launcher shortcuts",
-            Toast.LENGTH_SHORT
-        ).show()
+        val res = HomeShortcutHelper.pinStandaloneBrowserToHomeWithDetails(context)
+        preferences.setBrowserLauncherAliasEnabled(res.launcherAliasEnabled)
+        homeAliasActive = res.launcherAliasEnabled
+        val msg = when {
+            res.shortcutPromptRequested -> "Adding SakeAura icon to Home Screen & App Drawer"
+            res.launcherAliasEnabled -> "SakeAura added to your App Drawer (drag to Home Screen)"
+            else -> "Pinned SakeAura shortcut updated"
+        }
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
 
     fun requestAndroidPermissionsForSite(
@@ -430,20 +561,26 @@ fun SafeBrowserScreen(
     }
 
     fun applyUserAgent(wv: WebView, desktop: Boolean) {
-        val baseUa = defaultUserAgent ?: wv.settings.userAgentString.also { defaultUserAgent = it }
+        val rawBase = defaultUserAgent ?: wv.settings.userAgentString.also { defaultUserAgent = it }
+        val cleanMobileUa = rawBase
+            .replace("; wv)", ")")
+            .replace("; wv;", ";")
+            .replace(Regex("""Version/\d+\.\d+\s*"""), "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
         val targetUa = if (desktop) {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         } else {
-            baseUa
+            cleanMobileUa
         }
         if (wv.settings.userAgentString != targetUa) {
             wv.settings.userAgentString = targetUa
         }
-        if (wv.settings.useWideViewPort != desktop) {
-            wv.settings.useWideViewPort = desktop
+        if (!wv.settings.useWideViewPort) {
+            wv.settings.useWideViewPort = true
         }
-        if (wv.settings.loadWithOverviewMode != desktop) {
-            wv.settings.loadWithOverviewMode = desktop
+        if (!wv.settings.loadWithOverviewMode) {
+            wv.settings.loadWithOverviewMode = true
         }
     }
 
@@ -451,10 +588,19 @@ fun SafeBrowserScreen(
         activeTabId = tab.id
         urlInput = if (tab.isNewTabPage) "" else tab.url
         blockedState = null
+        pageLoadError = null
         if (!tab.isNewTabPage) {
-            webViewHolder[0]?.let { wv ->
-                applyUserAgent(wv, tab.desktopMode)
-                wv.loadUrl(tab.url)
+            val pooled = webViewPool[tab.id]
+            if (pooled != null) {
+                applyUserAgent(pooled, tab.desktopMode)
+                if (pooled.url.isNullOrBlank()) {
+                    pooled.loadUrl(tab.url)
+                }
+            } else {
+                webViewHolder[0]?.let { wv ->
+                    applyUserAgent(wv, tab.desktopMode)
+                    wv.loadUrl(tab.url)
+                }
             }
         }
     }
@@ -471,9 +617,11 @@ fun SafeBrowserScreen(
         activeTabId = created.id
         urlInput = ""
         blockedState = null
+        pageLoadError = null
     }
 
     fun closeTab(tab: BrowserTabState) {
+        destroyPooledWebView(tab.id)
         val hadIncognitoBefore = tabs.any { it.isIncognito }
         val (nextTabs, nextId) = SafeBrowserFilterHelper.closeTabAndEnsureFallback(tabs, tab.id)
         tabs = nextTabs
@@ -481,14 +629,9 @@ fun SafeBrowserScreen(
         val nextActive = nextTabs.first { it.id == nextId }
         urlInput = if (nextActive.isNewTabPage) "" else nextActive.url
         blockedState = null
+        pageLoadError = null
         if (hadIncognitoBefore && nextTabs.none { it.isIncognito }) {
             runCatching { CookieManager.getInstance().flush() }
-        }
-        if (!nextActive.isNewTabPage) {
-            webViewHolder[0]?.let { wv ->
-                applyUserAgent(wv, nextActive.desktopMode)
-                wv.loadUrl(nextActive.url)
-            }
         }
     }
 
@@ -496,6 +639,7 @@ fun SafeBrowserScreen(
         val resolved = SafeBrowserFilterHelper.resolveSafeNavigationUrl(rawInput, searchEngine)
         if (resolved == NEW_TAB_INTERNAL_URL) {
             blockedState = null
+            pageLoadError = null
             urlInput = ""
             tabs = tabs.map { t ->
                 if (t.id == targetTabId) t.copy(title = if (t.isIncognito) "Incognito" else "Speed Dial", url = NEW_TAB_INTERNAL_URL, isNewTabPage = true) else t
@@ -508,13 +652,14 @@ fun SafeBrowserScreen(
             isSheildlenzActive = latestShieldActive,
             customDomains = latestCustomDomains,
             customKeywords = latestCustomKeywords,
-            blockAdult = latestBlockAdult,
-            blockGambling = latestBlockGambling,
-            smartSafeActive = latestSmartSafe,
+            blockAdult = true,
+            blockGambling = true,
+            smartSafeActive = true,
             safeSearchPacks = latestPacks
         )
         when (decision.action) {
             BrowserShieldAction.CLOSE_TAB_QUIETLY -> {
+                destroyPooledWebView(targetTabId)
                 val (nextTabs, nextActiveId) = SafeBrowserFilterHelper.closeTabAndEnsureFallback(tabs, targetTabId)
                 tabs = nextTabs
                 activeTabId = nextActiveId
@@ -522,14 +667,16 @@ fun SafeBrowserScreen(
                 val fallbackUrl = nextActive?.url ?: searchEngine.homeUrl
                 urlInput = if (nextActive?.isNewTabPage == true) "" else fallbackUrl
                 blockedState = null
+                pageLoadError = null
                 quietNoticeBanner = DiscreetAlertFormatter.tabAutoClosedNotice(latestDiscreetMode)
                 if (nextActive?.isNewTabPage != true) {
-                    webViewHolder[0]?.loadUrl(fallbackUrl)
+                    webViewPool[nextActiveId]?.loadUrl(fallbackUrl) ?: webViewHolder[0]?.loadUrl(fallbackUrl)
                 }
             }
             BrowserShieldAction.FULL_SHIELD_ENFORCEMENT -> {
-                val reason = decision.matchedReason ?: "Blocked by Sheildlenz"
+                val reason = decision.matchedReason ?: "Blocked by SakeAura Strict Guard"
                 blockedState = BlockedState(url = resolved, reason = reason)
+                pageLoadError = null
                 runCatching {
                     val category = when {
                         reason.contains("Gambling", ignoreCase = true) -> BlockedDnsLogRepository.CATEGORY_GAMBLING
@@ -545,7 +692,7 @@ fun SafeBrowserScreen(
                     val esc = preferences.recordThreatAndCheckLockdown()
                     if (esc.shouldLockdown) {
                         val incident = preferences.engageFullDeviceLockdown(
-                            appName = "Safe Browser",
+                            appName = "SakeAura",
                             packageName = context.packageName,
                             categoryName = category,
                             details = reason
@@ -556,7 +703,7 @@ fun SafeBrowserScreen(
                         )
                     } else {
                         overlayController.showWarningOverlay(
-                            appName = "Safe Browser",
+                            appName = "SakeAura",
                             packageName = context.packageName,
                             categoryName = reason,
                             warningNumber = esc.warningNumber,
@@ -569,11 +716,15 @@ fun SafeBrowserScreen(
             BrowserShieldAction.NONE -> {
                 quietNoticeBanner = null
                 blockedState = null
+                pageLoadError = null
                 urlInput = resolved
+                val wasNtp = tabs.firstOrNull { it.id == targetTabId }?.isNewTabPage == true
                 tabs = tabs.map { t ->
                     if (t.id == targetTabId) t.copy(url = resolved, isNewTabPage = false) else t
                 }
-                webViewHolder[0]?.loadUrl(resolved)
+                if (!wasNtp) {
+                    (webViewPool[targetTabId] ?: webViewHolder[0])?.loadUrl(resolved)
+                }
             }
         }
     }
@@ -616,6 +767,10 @@ fun SafeBrowserScreen(
             isFullScreen = false
             return@BackHandler
         }
+        if (showChromeImportGuidedDialog) {
+            showChromeImportGuidedDialog = false
+            return@BackHandler
+        }
         if (showBrowserSettingsDialog) {
             showBrowserSettingsDialog = false
             return@BackHandler
@@ -636,7 +791,7 @@ fun SafeBrowserScreen(
             activeSheet = BrowserDrawerSheet.NONE
             return@BackHandler
         }
-        val wv = webViewHolder[0]
+        val wv = webViewPool[activeTab.id] ?: webViewHolder[0]
         if (!activeTab.isNewTabPage && wv != null && wv.canGoBack()) {
             wv.goBack()
         } else if (!activeTab.isNewTabPage && fullBrowserInstalled) {
@@ -644,6 +799,7 @@ fun SafeBrowserScreen(
                 if (it.id == activeTab.id) it.copy(title = "Speed Dial", url = NEW_TAB_INTERNAL_URL, isNewTabPage = true) else it
             }
             urlInput = ""
+            pageLoadError = null
         } else {
             onNavigateBack()
         }
@@ -652,6 +808,10 @@ fun SafeBrowserScreen(
     DisposableEffect(Unit) {
         onDispose {
             mainHandler.removeCallbacksAndMessages(null)
+            runCatching { CookieManager.getInstance().flush() }
+            webViewPool.keys.toList().forEach { tabKey ->
+                destroyPooledWebView(tabKey)
+            }
             runCatching {
                 webViewHolder[0]?.apply {
                     stopLoading()
@@ -798,6 +958,29 @@ fun SafeBrowserScreen(
                                         }
                                     }
 
+                                    // Quick Home Button (Preloaded Home Site or SakeAura Speed Dial)
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.White,
+                                        border = BorderStroke(1.dp, AegisCardBorder),
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clickable {
+                                                AegisSoundEffects.playTap(context)
+                                                navigateToUrl(homeUrl.ifBlank { NEW_TAB_INTERNAL_URL })
+                                            }
+                                            .testTag("safe_browser_home_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Home,
+                                                contentDescription = "SakeAura Home",
+                                                tint = if (homeUrl.isNotBlank()) AegisPrimaryCyan else AegisPurple,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
+
                                     // Edge-to-Edge Search & Address Pill
                                     OutlinedTextField(
                                         value = urlInput,
@@ -827,7 +1010,7 @@ fun SafeBrowserScreen(
                                                     if (query.isNotEmpty() && query != activeTab.url) {
                                                         navigateToUrl(query)
                                                     } else if (!activeTab.isNewTabPage) {
-                                                        webViewHolder[0]?.reload()
+                                                        (webViewPool[activeTab.id] ?: webViewHolder[0])?.reload()
                                                     } else {
                                                         navigateToUrl(searchEngine.homeUrl)
                                                     }
@@ -874,7 +1057,7 @@ fun SafeBrowserScreen(
                                         color = if (isCurrentIncognito) IncognitoIndigo else Color.White,
                                         border = BorderStroke(1.6.dp, if (isCurrentIncognito) IncognitoAccent else AegisPurple),
                                         modifier = Modifier
-                                            .size(38.dp)
+                                            .size(36.dp)
                                             .clickable {
                                                 AegisSoundEffects.playTap(context)
                                                 showTabGridDialog = true
@@ -896,12 +1079,12 @@ fun SafeBrowserScreen(
                                         IconButton(
                                             onClick = { showOverflowMenu = true },
                                             modifier = Modifier
-                                                .size(38.dp)
+                                                .size(36.dp)
                                                 .testTag("safe_browser_overflow_button")
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.MoreVert,
-                                                contentDescription = "Browser Menu",
+                                                contentDescription = "SakeAura Menu",
                                                 tint = if (isCurrentIncognito) IncognitoIndigo else AegisPurple
                                             )
                                         }
@@ -920,7 +1103,7 @@ fun SafeBrowserScreen(
                                                 IconButton(
                                                     onClick = {
                                                         showOverflowMenu = false
-                                                        webViewHolder[0]?.goBack()
+                                                        (webViewPool[activeTab.id] ?: webViewHolder[0])?.goBack()
                                                     },
                                                     enabled = activeTab.canGoBack,
                                                     modifier = Modifier.size(36.dp)
@@ -930,7 +1113,7 @@ fun SafeBrowserScreen(
                                                 IconButton(
                                                     onClick = {
                                                         showOverflowMenu = false
-                                                        webViewHolder[0]?.goForward()
+                                                        (webViewPool[activeTab.id] ?: webViewHolder[0])?.goForward()
                                                     },
                                                     enabled = activeTab.canGoForward,
                                                     modifier = Modifier.size(36.dp)
@@ -940,7 +1123,7 @@ fun SafeBrowserScreen(
                                                 IconButton(
                                                     onClick = {
                                                         showOverflowMenu = false
-                                                        webViewHolder[0]?.reload()
+                                                        (webViewPool[activeTab.id] ?: webViewHolder[0])?.reload()
                                                     },
                                                     modifier = Modifier.size(36.dp)
                                                 ) {
@@ -970,7 +1153,7 @@ fun SafeBrowserScreen(
                                             HorizontalDivider(color = AegisCardBorder)
                                             if (!fullBrowserInstalled) {
                                                 DropdownMenuItem(
-                                                    text = { Text(if (isUpgradingEngine) "Installing Full Pro..." else "Upgrade to Full Browser Pro") },
+                                                    text = { Text(if (isUpgradingEngine) "Installing SakeAura Pro..." else "Upgrade to SakeAura Pro") },
                                                     leadingIcon = { Icon(Icons.Default.Upgrade, contentDescription = null, tint = AegisChampagneGold) },
                                                     modifier = Modifier.testTag("safe_browser_upgrade_button"),
                                                     onClick = {
@@ -1030,7 +1213,7 @@ fun SafeBrowserScreen(
                                                     val res = ChromeComponentCacheManager.autoCacheChromeComponents(
                                                         context = context,
                                                         preferences = preferences,
-                                                        webView = webViewHolder[0]
+                                                        webView = webViewPool[activeTab.id] ?: webViewHolder[0]
                                                     )
                                                     Toast.makeText(
                                                         context,
@@ -1049,8 +1232,7 @@ fun SafeBrowserScreen(
                                                 modifier = Modifier.testTag("safe_browser_import_chrome_button"),
                                                 onClick = {
                                                     showOverflowMenu = false
-                                                    preferences.beginAuthorizedExternalFlow()
-                                                    chromeFileImportLauncher.launch(arrayOf("text/html", "application/json", "*/*"))
+                                                    runChromeAutoImport(showPromptIfEmpty = true)
                                                 }
                                             )
                                             HorizontalDivider(color = AegisCardBorder)
@@ -1062,7 +1244,10 @@ fun SafeBrowserScreen(
                                                     val nextDesktop = !activeTab.desktopMode
                                                     preferences.setBrowserDesktopModeDefault(nextDesktop)
                                                     tabs = tabs.map { if (it.id == activeTab.id) it.copy(desktopMode = nextDesktop) else it }
-                                                    webViewHolder[0]?.let { wv -> applyUserAgent(wv, nextDesktop); wv.reload() }
+                                                    (webViewPool[activeTab.id] ?: webViewHolder[0])?.let { wv ->
+                                                        applyUserAgent(wv, nextDesktop)
+                                                        wv.reload()
+                                                    }
                                                 }
                                             )
                                             DropdownMenuItem(
@@ -1085,7 +1270,12 @@ fun SafeBrowserScreen(
                                                 leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
                                                 onClick = {
                                                     showOverflowMenu = false
-                                                    val saved = BrowserPdfExportHelper.saveWebPageAsPdf(context, webViewHolder[0], activeTab.title, activeTab.url)
+                                                    val saved = BrowserPdfExportHelper.saveWebPageAsPdf(
+                                                        context,
+                                                        webViewPool[activeTab.id] ?: webViewHolder[0],
+                                                        activeTab.title,
+                                                        activeTab.url
+                                                    )
                                                     if (saved != null) {
                                                         recordDownload(saved)
                                                         Toast.makeText(context, "Saved ${saved.fileName} in Downloads", Toast.LENGTH_SHORT).show()
@@ -1099,7 +1289,12 @@ fun SafeBrowserScreen(
                                                 leadingIcon = { Icon(Icons.Default.Print, contentDescription = null) },
                                                 onClick = {
                                                     showOverflowMenu = false
-                                                    if (!BrowserPdfExportHelper.printWebPage(context, webViewHolder[0], activeTab.title)) {
+                                                    if (!BrowserPdfExportHelper.printWebPage(
+                                                            context,
+                                                            webViewPool[activeTab.id] ?: webViewHolder[0],
+                                                            activeTab.title
+                                                        )
+                                                    ) {
                                                         Toast.makeText(context, "Open a webpage first to print", Toast.LENGTH_SHORT).show()
                                                     }
                                                 }
@@ -1123,7 +1318,7 @@ fun SafeBrowserScreen(
                                                 }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Pin Browser Icon to Home") },
+                                                text = { Text("Pin SakeAura to Home") },
                                                 leadingIcon = { Icon(Icons.Default.AddHome, contentDescription = null) },
                                                 onClick = { showOverflowMenu = false; triggerPinStandaloneBrowser() }
                                             )
@@ -1134,7 +1329,7 @@ fun SafeBrowserScreen(
                                                 onClick = { showOverflowMenu = false; requestDefaultBrowserRole() }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Browser Settings") },
+                                                text = { Text("SakeAura Settings") },
                                                 leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
                                                 modifier = Modifier.testTag("safe_browser_settings_button"),
                                                 onClick = { showOverflowMenu = false; showBrowserSettingsDialog = true }
@@ -1227,6 +1422,7 @@ fun SafeBrowserScreen(
                             )
                     ) {
                         val currentBlock = blockedState
+                        val currentLoadError = pageLoadError
                         if (currentBlock != null) {
                             Column(
                                 modifier = Modifier
@@ -1299,13 +1495,14 @@ fun SafeBrowserScreen(
 
                                 Button(
                                     onClick = {
-                                        val home = searchEngine.homeUrl
+                                        val home = homeUrl.ifBlank { searchEngine.homeUrl }
                                         blockedState = null
+                                        pageLoadError = null
                                         urlInput = home
                                         tabs = tabs.map {
                                             if (it.id == activeTab.id) it.copy(url = home, isNewTabPage = false) else it
                                         }
-                                        webViewHolder[0]?.loadUrl(home)
+                                        (webViewPool[activeTab.id] ?: webViewHolder[0])?.loadUrl(home)
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = AegisPrimaryCyan,
@@ -1314,7 +1511,62 @@ fun SafeBrowserScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
-                                    Text("Return to Safe Search", fontWeight = FontWeight.Bold)
+                                    Text("Return to SakeAura Home", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        } else if (currentLoadError != null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Public,
+                                    contentDescription = null,
+                                    tint = AegisPurple,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "Page Failed to Load",
+                                    color = AegisTextPrimary,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = ClassicalDisplayFont
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = currentLoadError.second.ifBlank { "Check your internet connection or retry." },
+                                    color = AegisTextSecondary,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(18.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = {
+                                            val retryUrl = currentLoadError.first
+                                            pageLoadError = null
+                                            (webViewPool[activeTab.id] ?: webViewHolder[0])?.loadUrl(retryUrl)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = AegisPrimaryCyan, contentColor = AegisOnPrimaryWhite),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Retry", fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            pageLoadError = null
+                                            navigateToUrl(NEW_TAB_INTERNAL_URL)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Speed Dial", fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         } else if (activeTab.isNewTabPage) {
@@ -1323,404 +1575,627 @@ fun SafeBrowserScreen(
                                 isProUnlocked = fullBrowserInstalled,
                                 searchEngine = searchEngine,
                                 bookmarks = bookmarks,
+                                homeUrl = homeUrl,
+                                preloadedSites = preloadedSites,
                                 isShieldActive = isSheildlenzActive,
                                 onSearchOrUrlSubmit = { input -> navigateToUrl(input) },
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
-                            key(webViewRecoveryEpoch) {
+                            key(activeTab.id, webViewRecoveryEpoch) {
                                 AndroidView(
                                     factory = { ctx ->
-                                        WebView(ctx).apply {
+                                        val tabSnapshot = activeTab
+                                        val existingPooled = if (!tabSnapshot.isIncognito) {
+                                            webViewPool[tabSnapshot.id]?.also { wv ->
+                                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                            }
+                                        } else {
+                                            null
+                                        }
+                                        val wv = existingPooled ?: WebView(ctx).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
                                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                                 setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
                                             }
                                             settings.javaScriptEnabled = javaScriptEnabled
                                             settings.domStorageEnabled = true
                                             settings.databaseEnabled = true
+                                            settings.allowFileAccess = true
+                                            settings.allowContentAccess = true
                                             settings.cacheMode = WebSettings.LOAD_DEFAULT
                                             settings.loadsImagesAutomatically = true
-                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                                                 settings.safeBrowsingEnabled = true
-                                             }
+                                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                            settings.mediaPlaybackRequiresUserGesture = false
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                settings.safeBrowsingEnabled = true
+                                            }
                                             settings.setSupportZoom(true)
                                             settings.builtInZoomControls = true
                                             settings.displayZoomControls = false
                                             settings.javaScriptCanOpenWindowsAutomatically = !popupsBlocked
-                                            // Keep target="_blank" navigation inside the single managed renderer
-                                            settings.setSupportMultipleWindows(false)
-                                            defaultUserAgent = settings.userAgentString
-                                            applyUserAgent(this, activeTab.desktopMode)
+                                            settings.setSupportMultipleWindows(true)
 
-                                        setDownloadListener { downloadUrl, userAgent, contentDisposition, mimetype, _ ->
                                             runCatching {
-                                                val fileName = URLUtil.guessFileName(downloadUrl, contentDisposition, mimetype)
-                                                val req = DownloadManager.Request(Uri.parse(downloadUrl)).apply {
-                                                    setMimeType(mimetype)
-                                                    addRequestHeader("User-Agent", userAgent)
-                                                    setTitle(fileName)
-                                                    setDescription("Safe Browser Download")
-                                                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                                                }
-                                                val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-                                                dm?.enqueue(req)
-                                                recordDownload(
-                                                    BrowserDownloadItem(
-                                                        fileName = fileName,
-                                                        url = downloadUrl,
-                                                        mimeType = mimetype ?: "application/octet-stream",
-                                                        statusLabel = "Queued in Downloads"
+                                                val cm = CookieManager.getInstance()
+                                                cm.setAcceptCookie(true)
+                                                cm.setAcceptThirdPartyCookies(this, !tabSnapshot.isIncognito)
+                                            }
+
+                                            defaultUserAgent = settings.userAgentString
+                                            applyUserAgent(this, tabSnapshot.desktopMode)
+
+                                            setDownloadListener { downloadUrl, userAgent, contentDisposition, mimetype, _ ->
+                                                runCatching {
+                                                    val fileName = URLUtil.guessFileName(downloadUrl, contentDisposition, mimetype)
+                                                    val req = DownloadManager.Request(Uri.parse(downloadUrl)).apply {
+                                                        setMimeType(mimetype)
+                                                        addRequestHeader("User-Agent", userAgent)
+                                                        setTitle(fileName)
+                                                        setDescription("SakeAura Download")
+                                                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                                        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                                                    }
+                                                    val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                                                    dm?.enqueue(req)
+                                                    recordDownload(
+                                                        BrowserDownloadItem(
+                                                            fileName = fileName,
+                                                            url = downloadUrl,
+                                                            mimeType = mimetype ?: "application/octet-stream",
+                                                            statusLabel = "Queued in Downloads"
+                                                        )
                                                     )
-                                                )
-                                                Toast.makeText(ctx, "Downloading $fileName...", Toast.LENGTH_SHORT).show()
-                                            }.onFailure {
-                                                Toast.makeText(ctx, "Download could not be started", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-
-                                        webChromeClient = object : WebChromeClient() {
-                                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                                val tabId = latestActiveTabId
-                                                tabs = tabs.map {
-                                                    if (it.id == tabId) {
-                                                        it.copy(progress = newProgress, isLoading = newProgress in 1..99)
-                                                    } else it
+                                                    Toast.makeText(ctx, "Downloading $fileName...", Toast.LENGTH_SHORT).show()
+                                                }.onFailure {
+                                                    Toast.makeText(ctx, "Download could not be started", Toast.LENGTH_SHORT).show()
                                                 }
                                             }
 
-                                            override fun onReceivedTitle(view: WebView?, title: String?) {
-                                                val clean = title?.trim().orEmpty()
-                                                if (clean.isNotBlank()) {
-                                                    val tabId = latestActiveTabId
+                                            webChromeClient = object : WebChromeClient() {
+                                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                                    val tabId = tabSnapshot.id
                                                     tabs = tabs.map {
-                                                        if (it.id == tabId) it.copy(title = clean.take(36)) else it
+                                                        if (it.id == tabId) {
+                                                            it.copy(progress = newProgress, isLoading = newProgress in 1..99)
+                                                        } else it
                                                     }
                                                 }
-                                            }
 
-                                            override fun onShowFileChooser(
-                                                webView: WebView?,
-                                                filePathCallback: ValueCallback<Array<Uri>>?,
-                                                fileChooserParams: FileChooserParams?
-                                            ): Boolean {
-                                                pendingFileChooserCallback?.onReceiveValue(emptyArray())
-                                                pendingFileChooserCallback = filePathCallback
-                                                preferences.beginAuthorizedExternalFlow()
-                                                val acceptTypes = fileChooserParams?.acceptTypes
-                                                    ?.filter { !it.isNullOrBlank() }
-                                                    ?.toTypedArray()
-                                                    ?.takeIf { it.isNotEmpty() }
-                                                    ?: arrayOf("*/*")
-                                                webFileChooserLauncher.launch(acceptTypes)
-                                                return true
-                                            }
-
-                                            override fun onPermissionRequest(request: PermissionRequest?) {
-                                                if (request == null) return
-                                                val resources = request.resources ?: emptyArray()
-                                                val reqType = when {
-                                                    resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) -> SitePermissionType.CAMERA
-                                                    resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) -> SitePermissionType.MICROPHONE
-                                                    else -> {
-                                                        request.deny()
-                                                        return
-                                                    }
-                                                }
-                                                val originUrl = request.origin?.toString().orEmpty()
-                                                mainHandler.post {
-                                                    when (BrowserPermissionsStore.getPolicy(latestSitePermissionsJson, originUrl, reqType)) {
-                                                        SitePermissionState.BLOCK -> request.deny()
-                                                        SitePermissionState.ALLOW -> {
-                                                            requestAndroidPermissionsForSite(reqType) { granted ->
-                                                                if (granted) request.grant(resources) else request.deny()
-                                                            }
-                                                        }
-                                                        SitePermissionState.ASK -> {
-                                                            pendingSitePrompt = PendingSitePermissionPrompt(
-                                                                origin = originUrl,
-                                                                type = reqType,
-                                                                webRequest = request
-                                                            )
+                                                override fun onReceivedTitle(view: WebView?, title: String?) {
+                                                    val clean = title?.trim().orEmpty()
+                                                    if (clean.isNotBlank()) {
+                                                        val tabId = tabSnapshot.id
+                                                        tabs = tabs.map {
+                                                            if (it.id == tabId) it.copy(title = clean.take(36)) else it
                                                         }
                                                     }
                                                 }
-                                            }
 
-                                            override fun onGeolocationPermissionsShowPrompt(
-                                                origin: String?,
-                                                callback: GeolocationPermissions.Callback?
-                                            ) {
-                                                if (callback == null || origin.isNullOrBlank()) return
-                                                mainHandler.post {
-                                                    when (BrowserPermissionsStore.getPolicy(latestSitePermissionsJson, origin, SitePermissionType.LOCATION)) {
-                                                        SitePermissionState.BLOCK -> callback.invoke(origin, false, false)
-                                                        SitePermissionState.ALLOW -> {
-                                                            requestAndroidPermissionsForSite(SitePermissionType.LOCATION) { granted ->
-                                                                callback.invoke(origin, granted, false)
-                                                            }
-                                                        }
-                                                        SitePermissionState.ASK -> {
-                                                            pendingSitePrompt = PendingSitePermissionPrompt(
-                                                                origin = origin,
-                                                                type = SitePermissionType.LOCATION,
-                                                                geoCallback = callback
-                                                            )
-                                                        }
+                                                override fun onCreateWindow(
+                                                    view: WebView?,
+                                                    isDialog: Boolean,
+                                                    isUserGesture: Boolean,
+                                                    resultMsg: android.os.Message?
+                                                ): Boolean {
+                                                    if (resultMsg == null) return false
+                                                    val hitUrl = view?.hitTestResult?.extra?.takeIf {
+                                                        it.startsWith("http://", true) || it.startsWith("https://", true)
                                                     }
-                                                }
-                                            }
-
-                                            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                                                if (view == null) {
-                                                    callback?.onCustomViewHidden()
-                                                    return
-                                                }
-                                                customFullscreenView = view
-                                                customFullscreenCallback = callback
-                                            }
-
-                                            override fun onHideCustomView() {
-                                                customFullscreenCallback?.onCustomViewHidden()
-                                                customFullscreenView = null
-                                                customFullscreenCallback = null
-                                            }
-                                        }
-
-                                        webViewClient = object : WebViewClient() {
-                                            private fun evaluateAndEnforce(targetUrl: String, isMainFrame: Boolean): Boolean {
-                                                if (SafeBrowserFilterHelper.isExternalAppScheme(targetUrl)) {
-                                                    mainHandler.post {
-                                                        preferences.beginAuthorizedExternalFlow()
-                                                        runCatching {
-                                                            val extIntent = if (targetUrl.startsWith("intent:", ignoreCase = true)) {
-                                                                Intent.parseUri(targetUrl, Intent.URI_INTENT_SCHEME)
+                                                    if (hitUrl != null) {
+                                                        mainHandler.post {
+                                                            if (tabs.size < 16) {
+                                                                val newTab = BrowserTabState(
+                                                                    title = Uri.parse(hitUrl).host ?: "New Tab",
+                                                                    url = hitUrl,
+                                                                    desktopMode = tabSnapshot.desktopMode,
+                                                                    isIncognito = tabSnapshot.isIncognito
+                                                                )
+                                                                tabs = tabs + newTab
+                                                                activeTabId = newTab.id
+                                                                navigateToUrl(hitUrl, newTab.id)
                                                             } else {
-                                                                Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
-                                                            }.apply {
-                                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                navigateToUrl(hitUrl, tabSnapshot.id)
                                                             }
-                                                            ctx.startActivity(extIntent)
-                                                        }.onFailure {
-                                                            runCatching {
-                                                                val parsed = Intent.parseUri(targetUrl, Intent.URI_INTENT_SCHEME)
-                                                                val fallback = parsed.getStringExtra("browser_fallback_url")
-                                                                if (!fallback.isNullOrBlank()) {
-                                                                    loadUrl(fallback)
+                                                        }
+                                                        return false
+                                                    }
+                                                    val tempWebView = WebView(ctx).apply {
+                                                        settings.javaScriptEnabled = javaScriptEnabled
+                                                        settings.domStorageEnabled = true
+                                                        runCatching {
+                                                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, !tabSnapshot.isIncognito)
+                                                        }
+                                                        applyUserAgent(this, tabSnapshot.desktopMode)
+                                                        webViewClient = object : WebViewClient() {
+                                                            private fun promoteUrlToTab(v: WebView?, rawNext: String?): Boolean {
+                                                                val nextUrl = rawNext?.trim()
+                                                                if (nextUrl.isNullOrBlank() ||
+                                                                    (!nextUrl.startsWith("http://", true) && !nextUrl.startsWith("https://", true))
+                                                                ) {
+                                                                    return false
                                                                 }
+                                                                mainHandler.post {
+                                                                    if (tabs.size < 16) {
+                                                                        val newTab = BrowserTabState(
+                                                                            title = Uri.parse(nextUrl).host ?: "Auth Tab",
+                                                                            url = nextUrl,
+                                                                            desktopMode = tabSnapshot.desktopMode,
+                                                                            isIncognito = tabSnapshot.isIncognito
+                                                                        )
+                                                                        tabs = tabs + newTab
+                                                                        activeTabId = newTab.id
+                                                                        navigateToUrl(nextUrl, newTab.id)
+                                                                    } else {
+                                                                        navigateToUrl(nextUrl, tabSnapshot.id)
+                                                                    }
+                                                                }
+                                                                runCatching { v?.destroy() }
+                                                                return true
+                                                            }
+
+                                                            override fun shouldOverrideUrlLoading(
+                                                                v: WebView?,
+                                                                req: WebResourceRequest?
+                                                            ): Boolean = promoteUrlToTab(v, req?.url?.toString())
+
+                                                            override fun onPageStarted(
+                                                                v: WebView?,
+                                                                url: String?,
+                                                                favicon: Bitmap?
+                                                            ) {
+                                                                promoteUrlToTab(v, url)
                                                             }
                                                         }
                                                     }
+                                                    val transport = resultMsg.obj as? WebView.WebViewTransport
+                                                    transport?.webView = tempWebView
+                                                    resultMsg.sendToTarget()
                                                     return true
                                                 }
 
-                                                if (!isMainFrame) return false
+                                                override fun onShowFileChooser(
+                                                    webView: WebView?,
+                                                    filePathCallback: ValueCallback<Array<Uri>>?,
+                                                    fileChooserParams: FileChooserParams?
+                                                ): Boolean {
+                                                    pendingFileChooserCallback?.onReceiveValue(emptyArray())
+                                                    pendingFileChooserCallback = filePathCallback
+                                                    preferences.beginAuthorizedExternalFlow()
+                                                    val acceptTypes = fileChooserParams?.acceptTypes
+                                                        ?.filter { !it.isNullOrBlank() }
+                                                        ?.toTypedArray()
+                                                        ?.takeIf { it.isNotEmpty() }
+                                                        ?: arrayOf("*/*")
+                                                    webFileChooserLauncher.launch(acceptTypes)
+                                                    return true
+                                                }
 
-                                                val decision = SafeBrowserFilterHelper.decideActionForNavigation(
-                                                    rawUrl = targetUrl,
-                                                    isSheildlenzActive = latestShieldActive,
-                                                    customDomains = latestCustomDomains,
-                                                    customKeywords = latestCustomKeywords,
-                                                    blockAdult = latestBlockAdult,
-                                                    blockGambling = latestBlockGambling,
-                                                    smartSafeActive = latestSmartSafe,
-                                                    safeSearchPacks = latestPacks
-                                                )
-
-                                                when (decision.action) {
-                                                    BrowserShieldAction.NONE -> return false
-                                                    BrowserShieldAction.CLOSE_TAB_QUIETLY -> {
-                                                        mainHandler.post {
-                                                            val currentList = latestTabs
-                                                            val closingId = latestActiveTabId
-                                                            val (nextTabs, nextId) = SafeBrowserFilterHelper.closeTabAndEnsureFallback(
-                                                                currentList,
-                                                                closingId
-                                                            )
-                                                            tabs = nextTabs
-                                                            activeTabId = nextId
-                                                            val nextActive = nextTabs.firstOrNull { it.id == nextId }
-                                                            val safeFallbackUrl = nextActive?.url ?: searchEngine.homeUrl
-                                                            urlInput = if (nextActive?.isNewTabPage == true) "" else safeFallbackUrl
-                                                            blockedState = null
-                                                            quietNoticeBanner = DiscreetAlertFormatter.tabAutoClosedNotice(latestDiscreetMode)
-                                                            if (nextActive?.isNewTabPage != true) {
-                                                                loadUrl(safeFallbackUrl)
-                                                            }
+                                                override fun onPermissionRequest(request: PermissionRequest?) {
+                                                    if (request == null) return
+                                                    val resources = request.resources ?: emptyArray()
+                                                    val reqType = when {
+                                                        resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) -> SitePermissionType.CAMERA
+                                                        resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) -> SitePermissionType.MICROPHONE
+                                                        else -> {
+                                                            request.deny()
+                                                            return
                                                         }
-                                                        return true
                                                     }
-                                                    BrowserShieldAction.FULL_SHIELD_ENFORCEMENT -> {
-                                                        val reason = decision.matchedReason ?: "Blocked by Sheildlenz"
-                                                        mainHandler.post {
-                                                            blockedState = BlockedState(url = targetUrl, reason = reason)
-                                                            runCatching {
-                                                                val category = when {
-                                                                    reason.contains("Gambling", ignoreCase = true) -> BlockedDnsLogRepository.CATEGORY_GAMBLING
-                                                                    reason.contains("Keyword", ignoreCase = true) -> BlockedDnsLogRepository.CATEGORY_CUSTOM_KEYWORD
-                                                                    else -> BlockedDnsLogRepository.CATEGORY_ADULT
+                                                    val originUrl = request.origin?.toString().orEmpty()
+                                                    mainHandler.post {
+                                                        when (BrowserPermissionsStore.getPolicy(latestSitePermissionsJson, originUrl, reqType)) {
+                                                            SitePermissionState.BLOCK -> request.deny()
+                                                            SitePermissionState.ALLOW -> {
+                                                                requestAndroidPermissionsForSite(reqType) { granted ->
+                                                                    if (granted) request.grant(resources) else request.deny()
                                                                 }
-                                                                blockedDnsLogRepo.recordBlockedQuery(
-                                                                    domain = Uri.parse(targetUrl).host ?: targetUrl,
-                                                                    reasonCategory = category,
-                                                                    matchedRule = reason
+                                                            }
+                                                            SitePermissionState.ASK -> {
+                                                                pendingSitePrompt = PendingSitePermissionPrompt(
+                                                                    origin = originUrl,
+                                                                    type = reqType,
+                                                                    webRequest = request
                                                                 )
-                                                                preferences.incrementSafeSearchBlockedCount()
-                                                                val esc = preferences.recordThreatAndCheckLockdown()
-                                                                if (esc.shouldLockdown) {
-                                                                    val incident = preferences.engageFullDeviceLockdown(
-                                                                        appName = "Safe Browser",
-                                                                        packageName = ctx.packageName,
-                                                                        categoryName = category,
-                                                                        details = reason
-                                                                    )
-                                                                    AegisLockdownService.start(ctx)
-                                                                    overlayController.showLockdownOverlay(
-                                                                        preferences.lockdownIncidentInfo.value.copy(detectedAtMillis = incident)
-                                                                    )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                override fun onGeolocationPermissionsShowPrompt(
+                                                    origin: String?,
+                                                    callback: GeolocationPermissions.Callback?
+                                                ) {
+                                                    if (callback == null || origin.isNullOrBlank()) return
+                                                    mainHandler.post {
+                                                        when (BrowserPermissionsStore.getPolicy(latestSitePermissionsJson, origin, SitePermissionType.LOCATION)) {
+                                                            SitePermissionState.BLOCK -> callback.invoke(origin, false, false)
+                                                            SitePermissionState.ALLOW -> {
+                                                                requestAndroidPermissionsForSite(SitePermissionType.LOCATION) { granted ->
+                                                                    callback.invoke(origin, granted, false)
+                                                                }
+                                                            }
+                                                            SitePermissionState.ASK -> {
+                                                                pendingSitePrompt = PendingSitePermissionPrompt(
+                                                                    origin = origin,
+                                                                    type = SitePermissionType.LOCATION,
+                                                                    geoCallback = callback
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                                    if (view == null) {
+                                                        callback?.onCustomViewHidden()
+                                                        return
+                                                    }
+                                                    customFullscreenView = view
+                                                    customFullscreenCallback = callback
+                                                }
+
+                                                override fun onHideCustomView() {
+                                                    customFullscreenCallback?.onCustomViewHidden()
+                                                    customFullscreenView = null
+                                                    customFullscreenCallback = null
+                                                }
+                                            }
+
+                                            webViewClient = object : WebViewClient() {
+                                                private fun evaluateAndEnforce(
+                                                    targetUrl: String,
+                                                    isMainFrame: Boolean,
+                                                    snap: BrowserFilterSnapshot
+                                                ): Boolean {
+                                                    if (SafeBrowserFilterHelper.isExternalAppScheme(targetUrl)) {
+                                                        mainHandler.post {
+                                                            preferences.beginAuthorizedExternalFlow()
+                                                            runCatching {
+                                                                val extIntent = if (targetUrl.startsWith("intent:", ignoreCase = true)) {
+                                                                    Intent.parseUri(targetUrl, Intent.URI_INTENT_SCHEME)
                                                                 } else {
-                                                                    overlayController.showWarningOverlay(
-                                                                        appName = "Safe Browser",
-                                                                        packageName = ctx.packageName,
-                                                                        categoryName = reason,
-                                                                        warningNumber = esc.warningNumber,
-                                                                        maxWarnings = esc.maxWarnings,
-                                                                        warningOnly = esc.isWarningOnly
-                                                                    )
+                                                                    Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
+                                                                }.apply {
+                                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                }
+                                                                ctx.startActivity(extIntent)
+                                                            }.onFailure {
+                                                                runCatching {
+                                                                    val parsed = Intent.parseUri(targetUrl, Intent.URI_INTENT_SCHEME)
+                                                                    val fallback = parsed.getStringExtra("browser_fallback_url")
+                                                                    if (!fallback.isNullOrBlank()) {
+                                                                        loadUrl(fallback)
+                                                                    }
                                                                 }
                                                             }
                                                         }
                                                         return true
                                                     }
-                                                }
-                                            }
 
-                                            override fun shouldOverrideUrlLoading(
-                                                view: WebView?,
-                                                request: WebResourceRequest?
-                                            ): Boolean {
-                                                val targetUrl = request?.url?.toString() ?: return false
-                                                val blocked = evaluateAndEnforce(targetUrl, request.isForMainFrame)
-                                                if (blocked) return true
-                                                urlInput = targetUrl
-                                                tabs = tabs.map {
-                                                    if (it.id == latestActiveTabId) it.copy(url = targetUrl, isNewTabPage = false) else it
-                                                }
-                                                return false
-                                            }
+                                                    if (!isMainFrame) return false
 
-                                            override fun shouldInterceptRequest(
-                                                view: WebView?,
-                                                request: WebResourceRequest?
-                                            ): WebResourceResponse? {
-                                                val url = request?.url?.toString() ?: return null
-                                                if (!request.isForMainFrame && latestAdBlock && SafeBrowserFilterHelper.isTrackerOrAdDomain(url)) {
-                                                    return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
-                                                }
-                                                if (request.isForMainFrame &&
-                                                    (url.startsWith("http://", true) || url.startsWith("https://", true))
-                                                ) {
                                                     val decision = SafeBrowserFilterHelper.decideActionForNavigation(
-                                                        rawUrl = url,
-                                                        isSheildlenzActive = latestShieldActive,
-                                                        customDomains = latestCustomDomains,
-                                                        customKeywords = latestCustomKeywords,
-                                                        blockAdult = latestBlockAdult,
-                                                        blockGambling = latestBlockGambling,
-                                                        smartSafeActive = latestSmartSafe,
-                                                        safeSearchPacks = latestPacks
+                                                        rawUrl = targetUrl,
+                                                        isSheildlenzActive = snap.isSheildlenzActive,
+                                                        customDomains = snap.customDomains,
+                                                        customKeywords = snap.customKeywords,
+                                                        blockAdult = true,
+                                                        blockGambling = true,
+                                                        smartSafeActive = true,
+                                                        safeSearchPacks = snap.safeSearchPacks
                                                     )
-                                                    if (decision.action != BrowserShieldAction.NONE) {
-                                                        evaluateAndEnforce(url, isMainFrame = true)
+
+                                                    when (decision.action) {
+                                                        BrowserShieldAction.NONE -> return false
+                                                        BrowserShieldAction.CLOSE_TAB_QUIETLY -> {
+                                                            mainHandler.post {
+                                                                val currentList = latestTabs
+                                                                val closingId = tabSnapshot.id
+                                                                destroyPooledWebView(closingId)
+                                                                val (nextTabs, nextId) = SafeBrowserFilterHelper.closeTabAndEnsureFallback(
+                                                                    currentList,
+                                                                    closingId
+                                                                )
+                                                                tabs = nextTabs
+                                                                activeTabId = nextId
+                                                                val nextActive = nextTabs.firstOrNull { it.id == nextId }
+                                                                val safeFallbackUrl = nextActive?.url ?: searchEngine.homeUrl
+                                                                urlInput = if (nextActive?.isNewTabPage == true) "" else safeFallbackUrl
+                                                                blockedState = null
+                                                                pageLoadError = null
+                                                                quietNoticeBanner = DiscreetAlertFormatter.tabAutoClosedNotice(snap.discreetMode)
+                                                                if (nextActive?.isNewTabPage != true) {
+                                                                    (webViewPool[nextId] ?: webViewHolder[0])?.loadUrl(safeFallbackUrl)
+                                                                }
+                                                            }
+                                                            return true
+                                                        }
+                                                        BrowserShieldAction.FULL_SHIELD_ENFORCEMENT -> {
+                                                            val reason = decision.matchedReason ?: "Blocked by SakeAura Strict Guard"
+                                                            mainHandler.post {
+                                                                blockedState = BlockedState(url = targetUrl, reason = reason)
+                                                                pageLoadError = null
+                                                                runCatching {
+                                                                    val category = when {
+                                                                        reason.contains("Gambling", ignoreCase = true) -> BlockedDnsLogRepository.CATEGORY_GAMBLING
+                                                                        reason.contains("Keyword", ignoreCase = true) -> BlockedDnsLogRepository.CATEGORY_CUSTOM_KEYWORD
+                                                                        else -> BlockedDnsLogRepository.CATEGORY_ADULT
+                                                                    }
+                                                                    blockedDnsLogRepo.recordBlockedQuery(
+                                                                        domain = Uri.parse(targetUrl).host ?: targetUrl,
+                                                                        reasonCategory = category,
+                                                                        matchedRule = reason
+                                                                    )
+                                                                    preferences.incrementSafeSearchBlockedCount()
+                                                                    val esc = preferences.recordThreatAndCheckLockdown()
+                                                                    if (esc.shouldLockdown) {
+                                                                        val incident = preferences.engageFullDeviceLockdown(
+                                                                            appName = "SakeAura",
+                                                                            packageName = ctx.packageName,
+                                                                            categoryName = category,
+                                                                            details = reason
+                                                                        )
+                                                                        AegisLockdownService.start(ctx)
+                                                                        overlayController.showLockdownOverlay(
+                                                                            preferences.lockdownIncidentInfo.value.copy(detectedAtMillis = incident)
+                                                                        )
+                                                                    } else {
+                                                                        overlayController.showWarningOverlay(
+                                                                            appName = "SakeAura",
+                                                                            packageName = ctx.packageName,
+                                                                            categoryName = reason,
+                                                                            warningNumber = esc.warningNumber,
+                                                                            maxWarnings = esc.maxWarnings,
+                                                                            warningOnly = esc.isWarningOnly
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                            return true
+                                                        }
+                                                    }
+                                                }
+
+                                                override fun shouldOverrideUrlLoading(
+                                                    view: WebView?,
+                                                    request: WebResourceRequest?
+                                                ): Boolean {
+                                                    val targetUrl = request?.url?.toString() ?: return false
+                                                    val snap = filterSnapshotRef.get()
+                                                    val blocked = evaluateAndEnforce(targetUrl, request.isForMainFrame, snap)
+                                                    if (blocked) return true
+                                                    pageLoadError = null
+                                                    if (tabSnapshot.id == latestActiveTabId) {
+                                                        urlInput = targetUrl
+                                                    }
+                                                    tabs = tabs.map {
+                                                        if (it.id == tabSnapshot.id) it.copy(url = targetUrl, isNewTabPage = false) else it
+                                                    }
+                                                    return false
+                                                }
+
+                                                override fun onPageStarted(
+                                                    view: WebView?,
+                                                    url: String?,
+                                                    favicon: Bitmap?
+                                                ) {
+                                                    super.onPageStarted(view, url, favicon)
+                                                    val startedUrl = url?.trim().orEmpty()
+                                                    if (startedUrl.startsWith("http://", true) || startedUrl.startsWith("https://", true)) {
+                                                        mainHandler.post {
+                                                            pageLoadError = null
+                                                            if (tabSnapshot.id == latestActiveTabId) {
+                                                                urlInput = startedUrl
+                                                            }
+                                                            tabs = tabs.map {
+                                                                if (it.id == tabSnapshot.id) {
+                                                                    it.copy(
+                                                                        url = startedUrl,
+                                                                        isLoading = true,
+                                                                        progress = if (it.progress <= 0 || it.progress >= 100) 12 else it.progress,
+                                                                        isNewTabPage = false
+                                                                    )
+                                                                } else it
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                override fun shouldInterceptRequest(
+                                                    view: WebView?,
+                                                    request: WebResourceRequest?
+                                                ): WebResourceResponse? {
+                                                    val url = request?.url?.toString() ?: return null
+                                                    val snap = filterSnapshotRef.get()
+                                                    if (!request.isForMainFrame && snap.adBlockEnabled && SafeBrowserFilterHelper.isTrackerOrAdDomain(url)) {
+                                                        val lowerPath = url.substringBefore('?').lowercase()
+                                                        val accept = request.requestHeaders["Accept"]?.lowercase().orEmpty()
+                                                        val (mime, body) = when {
+                                                            lowerPath.endsWith(".json") || accept.contains("application/json") ->
+                                                                "application/json" to "{}"
+                                                            lowerPath.endsWith(".css") || accept.contains("text/css") ->
+                                                                "text/css" to ""
+                                                            lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") ->
+                                                                "application/javascript" to "/* SakeAura blocked */"
+                                                            else -> "text/plain" to ""
+                                                        }
                                                         return WebResourceResponse(
-                                                            "text/plain",
+                                                            mime,
                                                             "UTF-8",
-                                                            ByteArrayInputStream(ByteArray(0))
+                                                            ByteArrayInputStream(body.toByteArray())
                                                         )
                                                     }
-                                                }
-                                                return super.shouldInterceptRequest(view, request)
-                                            }
-
-                                            override fun onPageFinished(view: WebView?, url: String?) {
-                                                super.onPageFinished(view, url)
-                                                if (url != null) {
-                                                    val title = view?.title?.takeIf { it.isNotBlank() } ?: "Safe Browser"
-                                                    urlInput = url
-                                                    val tabId = latestActiveTabId
-                                                    tabs = tabs.map {
-                                                        if (it.id == tabId) {
-                                                            it.copy(
-                                                                title = title.take(36),
-                                                                url = url,
-                                                                canGoBack = view?.canGoBack() == true,
-                                                                canGoForward = view?.canGoForward() == true,
-                                                                progress = 100,
-                                                                isLoading = false,
-                                                                isNewTabPage = false
+                                                    if (request.isForMainFrame &&
+                                                        (url.startsWith("http://", true) || url.startsWith("https://", true))
+                                                    ) {
+                                                        val decision = SafeBrowserFilterHelper.decideActionForNavigation(
+                                                            rawUrl = url,
+                                                            isSheildlenzActive = snap.isSheildlenzActive,
+                                                            customDomains = snap.customDomains,
+                                                            customKeywords = snap.customKeywords,
+                                                            blockAdult = true,
+                                                            blockGambling = true,
+                                                            smartSafeActive = true,
+                                                            safeSearchPacks = snap.safeSearchPacks
+                                                        )
+                                                        if (decision.action != BrowserShieldAction.NONE) {
+                                                            evaluateAndEnforce(url, isMainFrame = true, snap = snap)
+                                                            return WebResourceResponse(
+                                                                "text/plain",
+                                                                "UTF-8",
+                                                                ByteArrayInputStream(ByteArray(0))
                                                             )
-                                                        } else it
-                                                    }
-                                                    recordHistory(url, title)
-                                                }
-                                            }
-
-                                            override fun onRenderProcessGone(
-                                                view: WebView?,
-                                                detail: RenderProcessGoneDetail?
-                                            ): Boolean {
-                                                val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                                    detail?.didCrash() ?: true
-                                                } else {
-                                                    true
-                                                }
-                                                android.util.Log.w(
-                                                    "SafeBrowserWebView",
-                                                    "Renderer process exited (didCrash=$didCrash); recovering safely"
-                                                )
-                                                mainHandler.post {
-                                                    if (webViewHolder[0] === view) {
-                                                        webViewHolder[0] = null
-                                                    }
-                                                    runCatching {
-                                                        view?.stopLoading()
-                                                        view?.webChromeClient = null
-                                                        (view?.parent as? ViewGroup)?.removeView(view)
-                                                        view?.removeAllViews()
-                                                        view?.destroy()
-                                                    }
-                                                    val nowElapsed = SystemClock.elapsedRealtime()
-                                                    val rapidCrash = (nowElapsed - lastRendererCrashElapsedMs) < 4_500L
-                                                    lastRendererCrashElapsedMs = nowElapsed
-                                                    if (rapidCrash) {
-                                                        val tabId = latestActiveTabId
-                                                        tabs = tabs.map { t ->
-                                                            if (t.id == tabId) {
-                                                                t.copy(
-                                                                    title = if (t.isIncognito) "Incognito" else "Speed Dial",
-                                                                    url = NEW_TAB_INTERNAL_URL,
-                                                                    isNewTabPage = true,
-                                                                    isLoading = false,
-                                                                    progress = 0
-                                                                )
-                                                            } else t
                                                         }
-                                                        urlInput = ""
-                                                        quietNoticeBanner = "Tab returned to Speed Dial after repeated page crash."
-                                                    } else {
-                                                        quietNoticeBanner = "Browser renderer recovered automatically."
                                                     }
-                                                    webViewRecoveryEpoch++
+                                                    if (request.method.equals("GET", ignoreCase = true) && !snap.isIncognito) {
+                                                        SakeAuraSitePreloader.lookupCachedResponse(
+                                                            context = ctx,
+                                                            preferences = preferences,
+                                                            rawRequestUrl = url,
+                                                            isMainFrame = request.isForMainFrame
+                                                        )?.let { cached ->
+                                                            return cached
+                                                        }
+                                                    }
+                                                    return super.shouldInterceptRequest(view, request)
                                                 }
-                                                return true
+
+                                                override fun onReceivedError(
+                                                    view: WebView?,
+                                                    request: WebResourceRequest?,
+                                                    error: WebResourceError?
+                                                ) {
+                                                    super.onReceivedError(view, request, error)
+                                                    if (request?.isForMainFrame == true) {
+                                                        val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                                            error?.description?.toString().orEmpty()
+                                                        } else {
+                                                            "Unable to load page"
+                                                        }
+                                                        val errUrl = request.url?.toString().orEmpty()
+                                                        mainHandler.post {
+                                                            if (tabSnapshot.id == latestActiveTabId && blockedState == null) {
+                                                                pageLoadError = errUrl to desc
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                override fun onReceivedSslError(
+                                                    view: WebView?,
+                                                    handler: SslErrorHandler?,
+                                                    error: SslError?
+                                                ) {
+                                                    handler?.cancel()
+                                                    val failedUrl = error?.url ?: view?.url ?: tabSnapshot.url
+                                                    mainHandler.post {
+                                                        if (tabSnapshot.id == latestActiveTabId && blockedState == null) {
+                                                            pageLoadError = failedUrl to "Secure connection check failed. Verify device date/time and tap Retry."
+                                                        }
+                                                    }
+                                                }
+
+                                                override fun onPageFinished(view: WebView?, url: String?) {
+                                                    super.onPageFinished(view, url)
+                                                    if (url != null) {
+                                                        val title = view?.title?.takeIf { it.isNotBlank() } ?: "SakeAura"
+                                                        if (tabSnapshot.id == latestActiveTabId) {
+                                                            urlInput = url
+                                                        }
+                                                        tabs = tabs.map {
+                                                            if (it.id == tabSnapshot.id) {
+                                                                it.copy(
+                                                                    title = title.take(36),
+                                                                    url = url,
+                                                                    canGoBack = view?.canGoBack() == true,
+                                                                    canGoForward = view?.canGoForward() == true,
+                                                                    progress = 100,
+                                                                    isLoading = false,
+                                                                    isNewTabPage = false
+                                                                )
+                                                            } else it
+                                                        }
+                                                        if (!tabSnapshot.isIncognito) {
+                                                            runCatching { CookieManager.getInstance().flush() }
+                                                        }
+                                                        recordHistory(url, title)
+                                                    }
+                                                }
+
+                                                override fun onRenderProcessGone(
+                                                    view: WebView?,
+                                                    detail: RenderProcessGoneDetail?
+                                                ): Boolean {
+                                                    val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                        detail?.didCrash() ?: true
+                                                    } else {
+                                                        true
+                                                    }
+                                                    android.util.Log.w(
+                                                        "SakeAuraWebView",
+                                                        "Renderer process exited (didCrash=$didCrash); recovering safely"
+                                                    )
+                                                    mainHandler.post {
+                                                        webViewPool.remove(tabSnapshot.id)
+                                                        if (webViewHolder[0] === view) {
+                                                            webViewHolder[0] = null
+                                                        }
+                                                        runCatching {
+                                                            view?.stopLoading()
+                                                            view?.webChromeClient = null
+                                                            (view?.parent as? ViewGroup)?.removeView(view)
+                                                            view?.removeAllViews()
+                                                            view?.destroy()
+                                                        }
+                                                        val nowElapsed = SystemClock.elapsedRealtime()
+                                                        val rapidCrash = (nowElapsed - lastRendererCrashElapsedMs) < 4_500L
+                                                        lastRendererCrashElapsedMs = nowElapsed
+                                                        if (rapidCrash) {
+                                                            val tabId = tabSnapshot.id
+                                                            tabs = tabs.map { t ->
+                                                                if (t.id == tabId) {
+                                                                    t.copy(
+                                                                        title = if (t.isIncognito) "Incognito" else "Speed Dial",
+                                                                        url = NEW_TAB_INTERNAL_URL,
+                                                                        isNewTabPage = true,
+                                                                        isLoading = false,
+                                                                        progress = 0
+                                                                    )
+                                                                } else t
+                                                            }
+                                                            urlInput = ""
+                                                            quietNoticeBanner = "Tab returned to Speed Dial after repeated page crash."
+                                                        } else {
+                                                            quietNoticeBanner = "Browser renderer recovered automatically."
+                                                        }
+                                                        webViewRecoveryEpoch++
+                                                    }
+                                                    return true
+                                                }
                                             }
                                         }
 
-                                            loadUrl(activeTab.url)
-                                            webViewHolder[0] = this
+                                        if (!tabSnapshot.isIncognito && existingPooled == null) {
+                                            if (webViewPool.size >= 6) {
+                                                val oldestId = webViewPool.keys.firstOrNull { it != tabSnapshot.id }
+                                                if (oldestId != null) {
+                                                    destroyPooledWebView(oldestId)
+                                                }
+                                            }
+                                            webViewPool[tabSnapshot.id] = wv
                                         }
+                                        if (wv.url.isNullOrBlank() || existingPooled == null) {
+                                            wv.loadUrl(tabSnapshot.url)
+                                        }
+                                        webViewHolder[0] = wv
+                                        wv
                                     },
                                     update = { wv ->
+                                        webViewHolder[0] = wv
                                         if (wv.settings.javaScriptEnabled != javaScriptEnabled) {
                                             wv.settings.javaScriptEnabled = javaScriptEnabled
                                         }
@@ -1734,12 +2209,18 @@ fun SafeBrowserScreen(
                                         if (webViewHolder[0] === wv) {
                                             webViewHolder[0] = null
                                         }
-                                        runCatching {
-                                            wv.stopLoading()
-                                            wv.webChromeClient = null
+                                        val stillOpenNonIncognito = tabs.any { it.id == activeTab.id && !it.isIncognito } &&
+                                            webViewPool[activeTab.id] === wv
+                                        if (stillOpenNonIncognito) {
                                             (wv.parent as? ViewGroup)?.removeView(wv)
-                                            wv.removeAllViews()
-                                            wv.destroy()
+                                        } else {
+                                            runCatching {
+                                                wv.stopLoading()
+                                                wv.webChromeClient = null
+                                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                                wv.removeAllViews()
+                                                wv.destroy()
+                                            }
                                         }
                                     },
                                     modifier = Modifier
@@ -1826,12 +2307,15 @@ fun SafeBrowserScreen(
                 openNewTab(incognito = true)
             },
             onCloseAllIncognito = {
+                val incognitoIds = tabs.filter { it.isIncognito }.map { it.id }
+                incognitoIds.forEach { destroyPooledWebView(it) }
                 val filtered = tabs.filterNot { it.isIncognito }
                 tabs = filtered.ifEmpty {
                     listOf(BrowserTabState(title = "Speed Dial", url = NEW_TAB_INTERNAL_URL, isNewTabPage = true, desktopMode = desktopDefault))
                 }
                 activeTabId = tabs.first().id
                 urlInput = if (tabs.first().isNewTabPage) "" else tabs.first().url
+                pageLoadError = null
                 runCatching { CookieManager.getInstance().flush() }
             },
             onDismiss = { showTabGridDialog = false }
@@ -1881,7 +2365,7 @@ fun SafeBrowserScreen(
                 ) {
                     SafeBrowserBrandIcon(size = 30.dp, isProUnlocked = true)
                     Text(
-                        text = "Confirm Full Browser & Chrome Cache",
+                        text = "Confirm SakeAura Pro & Chrome Cache",
                         fontFamily = ClassicalDisplayFont,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
@@ -1892,7 +2376,7 @@ fun SafeBrowserScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "With one tap, Sheildlenz upgrades to the Full Browser Engine and automatically caches Chrome-compatible browser components:",
+                        text = "With one tap, SakeAura upgrades to the Full Browser Engine and automatically caches Chrome-compatible browser components:",
                         color = AegisTextSecondary,
                         fontSize = 12.5.sp,
                         fontFamily = ClassicalBodyFont
@@ -1918,7 +2402,7 @@ fun SafeBrowserScreen(
                         }
                     }
                     Text(
-                        text = "Includes Chrome-style Speed Dial, Tab Grid, Incognito, Ad Shield, Print/PDF export, Per-Site Permissions, and Home Screen Icon pinning.",
+                        text = "Includes Chrome-style Speed Dial, Persistent Sessions, Backend Website Preloading, Incognito, Ad Shield, Print/PDF export, Per-Site Permissions, and Home Screen Icon pinning.",
                         color = AegisPurple,
                         fontSize = 11.sp,
                         fontFamily = ClassicalBodyFont
@@ -1941,17 +2425,19 @@ fun SafeBrowserScreen(
                                 val result = ChromeComponentCacheManager.autoCacheChromeComponents(
                                     context = context,
                                     preferences = preferences,
-                                    webView = webViewHolder[0]
+                                    webView = webViewPool[activeTab.id] ?: webViewHolder[0]
                                 )
                                 HomeShortcutHelper.pushDynamicBrowserShortcut(context)
                                 if (!preferences.browserPinPromptShown.value) {
                                     preferences.setBrowserPinPromptShown(true)
-                                    HomeShortcutHelper.pinStandaloneBrowserToHome(context)
+                                    val pinRes = HomeShortcutHelper.pinStandaloneBrowserToHomeWithDetails(context)
+                                    preferences.setBrowserLauncherAliasEnabled(pinRes.launcherAliasEnabled)
+                                    homeAliasActive = pinRes.launcherAliasEnabled
                                 }
                                 isUpgradingEngine = false
                                 Toast.makeText(
                                     context,
-                                    "Full Pro Ready • ${result.cachedModulesCount} Chrome components auto-cached",
+                                    "SakeAura Pro Ready • ${result.cachedModulesCount} Chrome components auto-cached",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
@@ -1979,7 +2465,7 @@ fun SafeBrowserScreen(
         )
     }
 
-    // Full Browser Settings Dialog
+    // SakeAura Full Settings Dialog
     if (showBrowserSettingsDialog) {
         BrowserSettingsFullDialog(
             preferences = preferences,
@@ -1988,21 +2474,88 @@ fun SafeBrowserScreen(
             popupsBlocked = popupsBlocked,
             javaScriptEnabled = javaScriptEnabled,
             desktopDefault = desktopDefault,
-            blockAdult = blockAdult,
+            homeUrl = homeUrl,
+            currentPageUrl = activeTab.url,
+            preloadAutoSync = preloadAutoSync,
+            preloadedSites = preloadedSites,
+            homeAliasEnabled = homeAliasActive,
             chromeCachedCount = chromeCachedCount,
             sitePermissionsJson = sitePermissionsJson,
             onSearchEngineChanged = { engine ->
                 preferences.setBrowserSearchEngine(engine)
                 Toast.makeText(context, "Search engine set to ${engine.displayName}", Toast.LENGTH_SHORT).show()
             },
+            onSaveHomeAndPreload = { rawSiteUrl, setAsHome ->
+                val normalized = SakeAuraSitePreloader.normalizeWebsiteUrl(rawSiteUrl)
+                if (normalized == null) {
+                    Toast.makeText(context, "Enter a valid website URL (e.g. khanacademy.org)", Toast.LENGTH_SHORT).show()
+                } else {
+                    val violation = SafeBrowserFilterHelper.evaluateSafeBrowserUrl(
+                        rawUrl = normalized,
+                        customDomains = customDomains,
+                        customKeywords = customKeywords,
+                        blockAdult = true,
+                        blockGambling = true,
+                        smartSafeActive = true,
+                        safeSearchPacks = safeSearchPacks
+                    )
+                    if (violation != null) {
+                        Toast.makeText(context, "Blocked by SakeAura Strict Guard", Toast.LENGTH_SHORT).show()
+                    } else {
+                        SakeAuraSitePreloader.preloadSiteInBackground(
+                            context = context,
+                            preferences = preferences,
+                            rawUrl = normalized,
+                            setAsHomeSite = setAsHome
+                        ) { entry ->
+                            val statusMsg = if (entry.status == PreloadedSiteEntry.STATUS_READY) {
+                                "Cached ${entry.title} (${entry.cachedFilesCount} files) for instant open"
+                            } else {
+                                "Saved ${entry.title}; will auto-sync in background"
+                            }
+                            Toast.makeText(context, statusMsg, Toast.LENGTH_SHORT).show()
+                        }
+                        Toast.makeText(
+                            context,
+                            if (setAsHome) "Home website set & caching in backend..." else "Downloading site in backend for instant open...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            },
+            onSyncPreloadedSitesNow = {
+                SakeAuraSitePreloader.syncAllPickedSitesInBackground(context, preferences)
+                Toast.makeText(context, "Syncing cached websites in background...", Toast.LENGTH_SHORT).show()
+            },
+            onRemovePreloadedSite = { siteUrl ->
+                SakeAuraSitePreloader.removePreloadedSite(context, preferences, siteUrl)
+                Toast.makeText(context, "Removed cached site", Toast.LENGTH_SHORT).show()
+            },
+            onOpenPreloadedSite = { siteUrl ->
+                showBrowserSettingsDialog = false
+                navigateToUrl(siteUrl)
+            },
+            onToggleHomeAlias = { enabled ->
+                val ok = HomeShortcutHelper.setLauncherAliasEnabled(context, enabled)
+                preferences.setBrowserLauncherAliasEnabled(enabled && ok)
+                homeAliasActive = enabled && ok
+                Toast.makeText(
+                    context,
+                    if (enabled && ok) "SakeAura icon shown on Home / App Drawer" else "SakeAura launcher icon hidden",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
             onReCacheChrome = {
-                val res = ChromeComponentCacheManager.autoCacheChromeComponents(context, preferences, webViewHolder[0])
+                val res = ChromeComponentCacheManager.autoCacheChromeComponents(
+                    context,
+                    preferences,
+                    webViewPool[activeTab.id] ?: webViewHolder[0]
+                )
                 Toast.makeText(context, "Refreshed ${res.cachedModulesCount} Chrome modules", Toast.LENGTH_SHORT).show()
             },
             onImportChrome = {
                 showBrowserSettingsDialog = false
-                preferences.beginAuthorizedExternalFlow()
-                chromeFileImportLauncher.launch(arrayOf("text/html", "application/json", "*/*"))
+                runChromeAutoImport(showPromptIfEmpty = true)
             },
             onRequestDefaultBrowser = {
                 showBrowserSettingsDialog = false
@@ -2014,22 +2567,51 @@ fun SafeBrowserScreen(
             },
             onPrintPage = {
                 showBrowserSettingsDialog = false
-                if (!BrowserPdfExportHelper.printWebPage(context, webViewHolder[0], activeTab.title)) {
+                if (!BrowserPdfExportHelper.printWebPage(
+                        context,
+                        webViewPool[activeTab.id] ?: webViewHolder[0],
+                        activeTab.title
+                    )
+                ) {
                     Toast.makeText(context, "Open a webpage first to print", Toast.LENGTH_SHORT).show()
                 }
             },
             onSavePdfPage = {
                 showBrowserSettingsDialog = false
-                val saved = BrowserPdfExportHelper.saveWebPageAsPdf(context, webViewHolder[0], activeTab.title, activeTab.url)
+                val saved = BrowserPdfExportHelper.saveWebPageAsPdf(
+                    context,
+                    webViewPool[activeTab.id] ?: webViewHolder[0],
+                    activeTab.title,
+                    activeTab.url
+                )
                 if (saved != null) {
                     recordDownload(saved)
                     Toast.makeText(context, "Saved ${saved.fileName} in Downloads", Toast.LENGTH_SHORT).show()
                 }
             },
             onClearBrowsingData = {
-                clearAllBrowserSessionData(preferences, webViewHolder[0], context)
+                clearAllBrowserSessionData(preferences, webViewPool[activeTab.id] ?: webViewHolder[0], context)
             },
             onDismiss = { showBrowserSettingsDialog = false }
+        )
+    }
+
+    if (showChromeImportGuidedDialog) {
+        ChromeImportGuidedDialog(
+            hasGrantedFolder = chromeImportTreeUri.isNotBlank(),
+            onAutoScanNow = {
+                runChromeAutoImport(showPromptIfEmpty = false)
+            },
+            onGrantFolderAccess = {
+                preferences.beginAuthorizedExternalFlow()
+                chromeFolderTreeLauncher.launch(null)
+            },
+            onPickExportedFile = {
+                showChromeImportGuidedDialog = false
+                preferences.beginAuthorizedExternalFlow()
+                chromeFileImportLauncher.launch(arrayOf("text/html", "application/json", "*/*"))
+            },
+            onDismiss = { showChromeImportGuidedDialog = false }
         )
     }
 

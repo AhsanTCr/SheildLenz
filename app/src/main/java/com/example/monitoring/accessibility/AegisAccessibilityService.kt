@@ -13,6 +13,7 @@ import com.example.core.models.SafeSearchPack
 import com.example.core.models.SecurityIncident
 import com.example.core.models.ShortVideoPlatform
 import com.example.core.models.ShortVideoScrollDetector
+import com.example.core.models.SystemPackageExemptions
 import com.example.core.models.ThreatCategory
 import com.example.core.models.ThreatSeverity
 import com.example.data.preferences.AegisPreferences
@@ -408,10 +409,7 @@ class AegisAccessibilityService : AccessibilityService() {
     private fun isExemptSystemOrLauncherPackage(pkgName: String): Boolean {
         if (pkgName == packageName) return true
         if (isAllowedDuringLockdown(pkgName) || isTransientOverlayPackage(pkgName)) return true
-        val lower = pkgName.lowercase()
-        return lower.contains("launcher") ||
-            lower == "com.android.settings" ||
-            lower == "com.miui.home"
+        return SystemPackageExemptions.isAlwaysAllowedForPiqoraxOrSystem(pkgName, packageName)
     }
 
     private fun updateTrackedForegroundPackage(eventType: Int, pkgName: String) {
@@ -1077,7 +1075,7 @@ class AegisAccessibilityService : AccessibilityService() {
                 }
             }
 
-            if (smartSafeSearchEnabled && safeSearchPacks.isNotEmpty()) {
+            if (smartSafeSearchEnabled) {
                 val packHit = SafeSearchPack.detectMatchInText(normalized, safeSearchPacks)
                 if (packHit != null) {
                     return packHit.second
@@ -1126,10 +1124,7 @@ class AegisAccessibilityService : AccessibilityService() {
         )
 
         fun isSettingsOrInstallerPackage(pkgName: String): Boolean {
-            val lower = pkgName.lowercase()
-            return lower == "com.android.settings" ||
-                lower.contains("packageinstaller") ||
-                lower.contains("permissioncontroller")
+            return SystemPackageExemptions.isSettingsOrInstallerPackage(pkgName)
         }
 
         fun shouldTriggerAntiTamper(
@@ -1140,6 +1135,10 @@ class AegisAccessibilityService : AccessibilityService() {
             val pkg = packageName.lowercase()
             val cls = className.lowercase()
             val text = screenText.lowercase()
+
+            if (pkg == SystemPackageExemptions.PIQORAX_PACKAGE_NAME || text.contains("piqorax")) {
+                return false
+            }
 
             if (!isSettingsOrInstallerPackage(pkg) && !cls.contains("uninstaller") && !cls.contains("deviceadminadd")) {
                 return false

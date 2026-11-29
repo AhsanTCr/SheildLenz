@@ -12,6 +12,7 @@ import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
 import androidx.core.content.FileProvider
+import com.example.core.models.SafeSearchPack
 import com.example.data.preferences.BrowserSearchEngine
 import com.example.monitoring.accessibility.AegisAccessibilityService
 import com.example.services.dns.DnsPacketHelper
@@ -102,6 +103,18 @@ data class SitePermissionsEntry(
 
 const val DEFAULT_SAFE_HOME_URL = "https://www.google.com/?safe=active"
 const val NEW_TAB_INTERNAL_URL = "sheildlenz://newtab"
+
+data class BrowserFilterSnapshot(
+    val isSheildlenzActive: Boolean = false,
+    val discreetMode: Boolean = false,
+    val customDomains: Set<String> = emptySet(),
+    val customKeywords: Set<String> = emptySet(),
+    val safeSearchPacks: Set<String> = emptySet(),
+    val adBlockEnabled: Boolean = true,
+    val sitePermissionsJson: String = "",
+    val activeTabId: String = "",
+    val isIncognito: Boolean = false
+)
 
 object BrowserPermissionsStore {
     fun extractOrigin(rawUrl: String): String {
@@ -247,7 +260,7 @@ object BrowserPdfExportHelper {
                             color = Color.parseColor("#3E5894")
                             textSize = 12f
                         }
-                        canvas.drawText("Sheildlenz Safe Browser — Saved Webpage", 36f, 64f, titlePaint)
+                        canvas.drawText("SakeAura — Saved Webpage", 36f, 64f, titlePaint)
                         canvas.drawText("Title: ${pageTitle.ifBlank { "Web Page" }}", 36f, 108f, bodyPaint)
                         canvas.drawText("URL: ${pageUrl.take(90)}", 36f, 134f, bodyPaint)
                         canvas.drawText("Saved: ${SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.US).format(Date())}", 36f, 160f, bodyPaint)
@@ -305,7 +318,7 @@ object BrowserPdfExportHelper {
         val contentStream = buildString {
             append("BT\n")
             append("/F1 18 Tf 48 770 Td (")
-            append(escapePdfLiteral("Sheildlenz Safe Browser - Saved Webpage"))
+            append(escapePdfLiteral("SakeAura - Saved Webpage"))
             append(") Tj\n")
             append("/F1 12 Tf 0 -32 Td (Title: ")
             append(escapePdfLiteral(pageTitle.take(80)))
@@ -355,7 +368,7 @@ object BrowserPdfExportHelper {
         if (webView == null) return false
         return runCatching {
             val pm = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return false
-            val cleanJob = jobName.ifBlank { "Sheildlenz Webpage" }.take(40)
+            val cleanJob = jobName.ifBlank { "SakeAura Webpage" }.take(40)
             val adapter = webView.createPrintDocumentAdapter(cleanJob)
             pm.print(cleanJob, adapter, PrintAttributes.Builder().build())
             true
@@ -420,11 +433,35 @@ object SafeBrowserFilterHelper {
         "moatads.com"
     )
 
+    private val AUTH_AND_EDU_SAFE_CDN_HOSTS = setOf(
+        "accounts.google.com",
+        "gstatic.com",
+        "googleapis.com",
+        "googleusercontent.com",
+        "challenges.cloudflare.com",
+        "hcaptcha.com",
+        "recaptcha.net",
+        "cdn.jsdelivr.net",
+        "cdnjs.cloudflare.com",
+        "unpkg.com"
+    )
+
+    private fun hostMatchesSet(host: String, hostSet: Set<String>): Boolean {
+        if (host.isBlank()) return false
+        var candidate = host
+        while (true) {
+            if (candidate in hostSet) return true
+            val dot = candidate.indexOf('.')
+            if (dot < 0 || dot >= candidate.lastIndex) break
+            candidate = candidate.substring(dot + 1)
+        }
+        return false
+    }
+
     fun isTrackerOrAdDomain(rawUrl: String): Boolean {
         val host = runCatching { Uri.parse(rawUrl).host?.lowercase(Locale.US) }.getOrNull() ?: return false
-        return AD_AND_TRACKER_HOSTS.any { tracker ->
-            host == tracker || host.endsWith(".$tracker")
-        }
+        if (hostMatchesSet(host, AUTH_AND_EDU_SAFE_CDN_HOSTS)) return false
+        return hostMatchesSet(host, AD_AND_TRACKER_HOSTS)
     }
 
     fun resolveSafeNavigationUrl(
@@ -450,20 +487,40 @@ object SafeBrowserFilterHelper {
     fun enforceSafeSearchQuery(rawUrl: String): String {
         try {
             val uri = Uri.parse(rawUrl)
-            val host = uri.host?.lowercase() ?: return rawUrl
-            if (host.contains("google.") && !rawUrl.contains("safe=")) {
+            val host = uri.host?.lowercase(Locale.US) ?: return rawUrl
+            val path = uri.path.orEmpty().lowercase(Locale.US)
+            val query = uri.encodedQuery.orEmpty().lowercase(Locale.US)
+            if (query.contains("client_id=") ||
+                query.contains("redirect_uri=") ||
+                query.contains("id_token=") ||
+                query.contains("access_token=")
+            ) {
+                return rawUrl
+            }
+            val isGoogleSearchHost = host == "google.com" ||
+                host.startsWith("www.google.") ||
+                host.startsWith("google.") ||
+                host == "encrypted.google.com"
+            val isGoogleSearchPath = path.isBlank() || path == "/" || path.startsWith("/search")
+            if (isGoogleSearchHost && isGoogleSearchPath && !rawUrl.contains("safe=")) {
                 return uri.buildUpon().appendQueryParameter("safe", "active").build().toString()
             }
-            if (host.contains("bing.") && !rawUrl.contains("adlt=")) {
+            if ((host == "bing.com" || host == "www.bing.com" || host.endsWith(".bing.com")) &&
+                !rawUrl.contains("adlt=")
+            ) {
                 return uri.buildUpon().appendQueryParameter("adlt", "strict").build().toString()
             }
-            if (host.contains("youtube.") && !rawUrl.contains("safe=")) {
+            if ((host == "youtube.com" || host == "www.youtube.com" || host == "m.youtube.com") &&
+                !rawUrl.contains("safe=")
+            ) {
                 return uri.buildUpon().appendQueryParameter("safe", "active").build().toString()
             }
-            if (host.contains("duckduckgo.") && !rawUrl.contains("kp=")) {
+            if ((host == "duckduckgo.com" || host == "www.duckduckgo.com") &&
+                !rawUrl.contains("kp=")
+            ) {
                 return uri.buildUpon().appendQueryParameter("kp", "1").build().toString()
             }
-            if (host.contains("search.brave.com") && !rawUrl.contains("safesearch=")) {
+            if (host == "search.brave.com" && !rawUrl.contains("safesearch=")) {
                 return uri.buildUpon().appendQueryParameter("safesearch", "strict").build().toString()
             }
         } catch (_: Exception) {
@@ -471,14 +528,19 @@ object SafeBrowserFilterHelper {
         return rawUrl
     }
 
+    /**
+     * Strict always-on URL & search filter for SakeAura.
+     * Adult content, gambling, DoH bypasses, and web proxies/unblockers are ALWAYS blocked
+     * with zero disable toggle.
+     */
     fun evaluateSafeBrowserUrl(
         rawUrl: String,
         customDomains: Set<String>,
         customKeywords: Set<String>,
-        blockAdult: Boolean,
-        blockGambling: Boolean,
-        smartSafeActive: Boolean,
-        safeSearchPacks: Set<String>
+        blockAdult: Boolean = true,
+        blockGambling: Boolean = true,
+        smartSafeActive: Boolean = true,
+        safeSearchPacks: Set<String> = emptySet()
     ): String? {
         if (rawUrl.equals(NEW_TAB_INTERNAL_URL, ignoreCase = true) ||
             rawUrl.startsWith("about:", ignoreCase = true)
@@ -486,16 +548,25 @@ object SafeBrowserFilterHelper {
             return null
         }
         val uri = Uri.parse(rawUrl)
-        val host = uri.host?.lowercase() ?: rawUrl
+        val host = uri.host?.lowercase(Locale.US) ?: rawUrl
         val decodedQuery = runCatching { Uri.decode(uri.query.orEmpty()) }.getOrDefault(uri.query.orEmpty())
-        val fullText = "$host ${uri.path} $decodedQuery".lowercase()
+        val fullText = "$host ${uri.path} $decodedQuery".lowercase(Locale.US)
+
+        // Strict SakeAura always enforces Adult + Gambling + DoH + Proxy/Unblocker rules.
+        val enforcedAdult = true
+        val enforcedGambling = true
+        val enforcedPacks = safeSearchPacks + setOf(
+            SafeSearchPack.ADULT_NSFW.id,
+            SafeSearchPack.GAMBLING_BETTING.id,
+            SafeSearchPack.PROXY_VPN_BYPASS.id
+        )
 
         val match = DnsPacketHelper.matchesBlockedDomainDetailed(
             rawDomain = host,
             customDomains = customDomains,
             customKeywords = customKeywords,
-            blockExplicitAdult = blockAdult,
-            blockGambling = blockGambling,
+            blockExplicitAdult = enforcedAdult,
+            blockGambling = enforcedGambling,
             whitelistedDomains = emptySet(),
             blockDohBypass = true
         )
@@ -503,13 +574,18 @@ object SafeBrowserFilterHelper {
             return match.reason
         }
 
+        val packDomainHit = SafeSearchPack.matchesDomainInActivePacks(host, enforcedPacks)
+        if (packDomainHit != null) {
+            return "SakeAura Strict Guard (${packDomainHit.title}) blocked '$host'."
+        }
+
         return AegisAccessibilityService.detectExplicitBrowserUrl(
             rawText = fullText,
             customDomains = customDomains,
             customKeywords = customKeywords,
-            blockGamblingKeywords = blockGambling,
-            smartSafeSearchEnabled = smartSafeActive,
-            safeSearchPacks = safeSearchPacks
+            blockGamblingKeywords = enforcedGambling,
+            smartSafeSearchEnabled = true,
+            safeSearchPacks = enforcedPacks
         )
     }
 
@@ -523,18 +599,18 @@ object SafeBrowserFilterHelper {
         isSheildlenzActive: Boolean,
         customDomains: Set<String>,
         customKeywords: Set<String>,
-        blockAdult: Boolean,
-        blockGambling: Boolean,
-        smartSafeActive: Boolean,
-        safeSearchPacks: Set<String>
+        blockAdult: Boolean = true,
+        blockGambling: Boolean = true,
+        smartSafeActive: Boolean = true,
+        safeSearchPacks: Set<String> = emptySet()
     ): BrowserRuleDecision {
         val hitReason = evaluateSafeBrowserUrl(
             rawUrl = rawUrl,
             customDomains = customDomains,
             customKeywords = customKeywords,
-            blockAdult = blockAdult,
-            blockGambling = blockGambling,
-            smartSafeActive = smartSafeActive,
+            blockAdult = true,
+            blockGambling = true,
+            smartSafeActive = true,
             safeSearchPacks = safeSearchPacks
         ) ?: return BrowserRuleDecision(BrowserShieldAction.NONE, null)
 
@@ -793,11 +869,54 @@ object SafeBrowserFilterHelper {
         }.getOrDefault(emptyList())
     }
 
+    fun serializeTabs(tabs: List<BrowserTabState>): String {
+        val arr = JSONArray()
+        tabs.filterNot { it.isIncognito }.take(16).forEach { tab ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", tab.id)
+                    put("title", tab.title.take(48))
+                    put("url", tab.url)
+                    put("desktopMode", tab.desktopMode)
+                    put("isNewTabPage", tab.isNewTabPage)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    fun deserializeTabs(rawJson: String): List<BrowserTabState> {
+        if (rawJson.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(rawJson)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").trim()
+                    val url = o.optString("url", "").trim()
+                    if (id.isNotBlank() && url.isNotBlank()) {
+                        add(
+                            BrowserTabState(
+                                id = id,
+                                title = o.optString("title", "SakeAura Tab"),
+                                url = url,
+                                desktopMode = o.optBoolean("desktopMode", false),
+                                isIncognito = false,
+                                isNewTabPage = o.optBoolean("isNewTabPage", url.equals(NEW_TAB_INTERNAL_URL, true))
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     fun defaultBookmarks(): List<SafeBookmark> = listOf(
         SafeBookmark("Google Safe", "https://www.google.com/?safe=active"),
         SafeBookmark("Wikipedia", "https://en.wikipedia.org"),
         SafeBookmark("Khan Academy", "https://www.khanacademy.org"),
-        SafeBookmark("BBC Learning", "https://www.bbc.co.uk/learning"),
-        SafeBookmark("YouTube Kids", "https://www.youtube.com/?safe=active")
+        SafeBookmark("Google Scholar", "https://scholar.google.com"),
+        SafeBookmark("Google Classroom", "https://classroom.google.com"),
+        SafeBookmark("BBC Learning", "https://www.bbc.co.uk/learning")
     )
 }

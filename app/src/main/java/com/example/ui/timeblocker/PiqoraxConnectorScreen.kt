@@ -85,6 +85,7 @@ import com.example.ui.components.LuxurySectionHeader
 import com.example.ui.components.SheildlenzBackdrop
 import com.example.ui.components.StatusPill
 import com.example.ui.components.rememberMasterKeyGate
+import com.example.core.models.SystemPackageExemptions
 import com.example.ui.settings.InstalledAppEntry
 import com.example.ui.settings.loadInstalledLaunchableApps
 import com.example.ui.theme.AegisCardBackground
@@ -911,8 +912,13 @@ fun PiqoraxConnectorScreen(
 
     if (showAppPicker) {
         val currentSet = remember(restrictedApps) { restrictedApps.map { it.packageName }.toSet() }
+        val selectableApps = remember(installedApps) {
+            installedApps.filterNot {
+                SystemPackageExemptions.isAlwaysAllowedForPiqoraxOrSystem(it.packageName, context.packageName)
+            }
+        }
         TimeBlockerAppPickerDialog(
-            installedApps = installedApps,
+            installedApps = selectableApps,
             initiallySelectedPackages = currentSet,
             allowanceMinutes = allowanceMinutes,
             windowMinutes = windowMinutes,
