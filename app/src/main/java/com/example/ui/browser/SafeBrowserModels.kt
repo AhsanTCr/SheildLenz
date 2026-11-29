@@ -489,6 +489,13 @@ object SafeBrowserFilterHelper {
         "googleusercontent.com",
         "ggpht.com",
         "play.google.com",
+        "myaccount.google.com",
+        "consent.google.com",
+        "families.google.com",
+        "gds.google.com",
+        "withgoogle.com",
+        "g.co",
+        "goo.gl",
         "colab.google.com",
         "workspace.google.com",
         "script.google.com",
@@ -511,6 +518,9 @@ object SafeBrowserFilterHelper {
 
     private val AUTH_INTERMEDIARY_HOSTS = setOf(
         "accounts.google.com",
+        "accounts.youtube.com",
+        "myaccount.google.com",
+        "consent.google.com",
         "login.microsoftonline.com",
         "login.live.com",
         "appleid.apple.com",
@@ -532,9 +542,22 @@ object SafeBrowserFilterHelper {
 
     fun isCompatibilitySensitiveAppUrl(rawUrl: String): Boolean {
         if (rawUrl.isBlank()) return false
-        val host = runCatching { Uri.parse(rawUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase(Locale.US).orEmpty()
         if (host.isBlank()) return false
         if (hostMatchesSet(host, COMPATIBILITY_BYPASS_HOSTS)) return true
+        if (host == "www.google.com") {
+            val path = uri.path.orEmpty().lowercase(Locale.US)
+            if (path.startsWith("/accounts") ||
+                path.startsWith("/gsi") ||
+                path.startsWith("/recaptcha") ||
+                path.startsWith("/signin") ||
+                path.startsWith("/async") ||
+                path.startsWith("/js/")
+            ) {
+                return true
+            }
+        }
         return host.endsWith(".notebooklm.google.com") ||
             host.endsWith(".clients6.google.com") ||
             host.endsWith(".clients4.google.com") ||
@@ -552,7 +575,11 @@ object SafeBrowserFilterHelper {
         return lower.contains("/v3/signin") ||
             lower.contains("/servicelogin") ||
             lower.contains("/oauth2/") ||
-            lower.contains("/accounts/setcookie")
+            lower.contains("/accounts/setcookie") ||
+            lower.contains("/accounts/setsid") ||
+            lower.contains("/accounts/setosid") ||
+            lower.contains("/checkcookie") ||
+            lower.contains("/accountchooser")
     }
 
     fun isTrackerOrAdDomain(rawUrl: String): Boolean {
@@ -676,8 +703,21 @@ object SafeBrowserFilterHelper {
             return "SakeAura Strict Guard (${packDomainHit.title}) blocked '$host'."
         }
 
+        // Do not run token/keyword regexes over opaque encrypted/base64 OAuth query strings
+        // on auth intermediaries or compatibility-sensitive web apps (keep search pages checked).
+        val pathLower = uri.path.orEmpty().lowercase(Locale.US)
+        val isSearchPageOnCompatHost = (host == "youtube.com" || host.endsWith(".youtube.com")) &&
+            (pathLower.startsWith("/results") || decodedQuery.contains("search_query=", ignoreCase = true))
+        val skipQueryRegexForOauthOrApp = (isTransientAuthIntermediaryUrl(rawUrl) || isCompatibilitySensitiveAppUrl(rawUrl)) &&
+            !isSearchPageOnCompatHost
+        val textToInspect = if (skipQueryRegexForOauthOrApp) {
+            host
+        } else {
+            fullText
+        }
+
         return AegisAccessibilityService.detectExplicitBrowserUrl(
-            rawText = fullText,
+            rawText = textToInspect,
             customDomains = customDomains,
             customKeywords = customKeywords,
             blockGamblingKeywords = enforcedGambling,

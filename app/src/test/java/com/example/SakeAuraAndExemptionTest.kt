@@ -466,4 +466,65 @@ class SakeAuraAndExemptionTest {
         composeRule.onNodeWithTag("browser_most_opened_screens_header").performScrollTo()
         composeRule.onNodeWithTag("browser_most_opened_screens_header").assertIsDisplayed()
     }
+
+    @Test
+    fun `oauth callbacks and google app urls never false-trigger on opaque tokens while keeping adult and search strictly blocked`() {
+        val oauthUrlsWithOpaqueTokens = listOf(
+            "https://accounts.google.com/v3/signin/challenge/pwd?ifkv=abc-xxx_123&dsh=S-123_porn-456",
+            "https://accounts.youtube.com/accounts/SetSID?ssdc=1&sidt=ALWU2cv-nsfw_xyz&continue=https%3A%2F%2Fnotebooklm.google.com%2F",
+            "https://myaccount.google.com/?utm_source=nude_token-1",
+            "https://consent.google.com/m?continue=https%3A%2F%2Fnotebooklm.google.com%2F&gl=US&state=foo_bdsm-bar",
+            "https://www.google.com/accounts/SetOSID?continue=https%3A%2F%2Fnotebooklm.google.com%2F&osidt=token-xxx_999",
+            "https://notebooklm.google.com/?authuser=0&code=4%2F0A-porn_xyz&state=abc-xxx_def"
+        )
+
+        oauthUrlsWithOpaqueTokens.forEach { url ->
+            assertNull(
+                "Expected OAuth/compat URL to remain unblocked: $url",
+                SafeBrowserFilterHelper.evaluateSafeBrowserUrl(
+                    rawUrl = url,
+                    customDomains = emptySet(),
+                    customKeywords = emptySet(),
+                    safeSearchPacks = SafeSearchPack.DEFAULT_PACK_IDS
+                )
+            )
+        }
+
+        // Auth intermediaries and compatibility classification checks
+        assertTrue(SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl("https://accounts.youtube.com/accounts/SetSID?foo=bar"))
+        assertTrue(SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl("https://www.google.com/accounts/SetOSID?continue=https://notebooklm.google.com/"))
+        assertTrue(SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl("https://myaccount.google.com/"))
+        assertTrue(SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl("https://consent.google.com/m"))
+
+        assertTrue(SafeBrowserFilterHelper.isCompatibilitySensitiveAppUrl("https://www.google.com/gsi/client"))
+        assertTrue(SafeBrowserFilterHelper.isCompatibilitySensitiveAppUrl("https://myaccount.google.com/"))
+        assertFalse(SafeBrowserFilterHelper.isCompatibilitySensitiveAppUrl("https://www.google.com/search?q=physics"))
+
+        // Explicit searches on Google and YouTube MUST still be strictly blocked
+        assertNotNull(
+            SafeBrowserFilterHelper.evaluateSafeBrowserUrl(
+                rawUrl = "https://www.google.com/search?q=porn",
+                customDomains = emptySet(),
+                customKeywords = emptySet(),
+                safeSearchPacks = SafeSearchPack.DEFAULT_PACK_IDS
+            )
+        )
+        assertNotNull(
+            SafeBrowserFilterHelper.evaluateSafeBrowserUrl(
+                rawUrl = "https://www.youtube.com/results?search_query=porn",
+                customDomains = emptySet(),
+                customKeywords = emptySet(),
+                safeSearchPacks = SafeSearchPack.DEFAULT_PACK_IDS
+            )
+        )
+        // Explicit custom domains are still blocked even if path matches
+        assertNotNull(
+            SafeBrowserFilterHelper.evaluateSafeBrowserUrl(
+                rawUrl = "https://pornhub.com/accounts/setsid",
+                customDomains = emptySet(),
+                customKeywords = emptySet(),
+                safeSearchPacks = SafeSearchPack.DEFAULT_PACK_IDS
+            )
+        )
+    }
 }

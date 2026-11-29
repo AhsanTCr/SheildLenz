@@ -359,7 +359,6 @@ fun SafeBrowserScreen(
     var quietNoticeBanner by remember { mutableStateOf<String?>(null) }
     var preloadPromptBanner by remember { mutableStateOf<ScreenPreloadSuggestion?>(null) }
     val dismissedPreloadPromptUrls = remember { mutableSetOf<String>() }
-    val autoRepairedSpaUrls = remember { mutableSetOf<String>() }
     var activeSheet by remember { mutableStateOf(BrowserDrawerSheet.NONE) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
@@ -775,7 +774,7 @@ fun SafeBrowserScreen(
                     if (t.id == targetTabId) t.copy(url = resolved, isNewTabPage = false) else t
                 }
                 val existingWv = getPooledWebView(targetTabId)
-                if (existingWv != null && (!wasNtp || existingWv.url != resolved)) {
+                if (existingWv != null && (wasNtp || existingWv.url != resolved)) {
                     existingWv.loadUrl(resolved)
                 }
             }
@@ -1793,7 +1792,7 @@ fun SafeBrowserScreen(
                                             isVerticalScrollBarEnabled = true
                                             isHorizontalScrollBarEnabled = true
                                             setLayerType(View.LAYER_TYPE_NONE, null)
-                                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                            setBackgroundColor(android.graphics.Color.WHITE)
                                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                                 setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
                                             }
@@ -1897,10 +1896,17 @@ fun SafeBrowserScreen(
                                                     if (popupsBlocked && !isUserGesture && !isCompatContext) {
                                                         return false
                                                     }
-                                                    val hitUrl = view?.hitTestResult?.extra?.takeIf {
+                                                    val hitResult = view?.hitTestResult
+                                                    val hitType = hitResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+                                                    val hitUrl = hitResult?.extra?.takeIf {
                                                         it.startsWith("http://", true) || it.startsWith("https://", true)
                                                     }
-                                                    if (hitUrl != null && !isDialog) {
+                                                    val isDirectAnchorTap = hitUrl != null &&
+                                                        !isDialog &&
+                                                        !SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl(hitUrl) &&
+                                                        (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                                                            hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)
+                                                    if (isDirectAnchorTap && hitUrl != null) {
                                                         mainHandler.post {
                                                             if (tabs.size < 16) {
                                                                 val newTab = BrowserTabState(
@@ -1920,7 +1926,10 @@ fun SafeBrowserScreen(
                                                         return false
                                                     }
                                                     // Keep transport WebView alive in an in-context modal so Google Auth /
-                                                    // Workspace window.opener and postMessage handshakes complete cleanly.
+                                                    // Workspace window.opener, postMessage, and redirect handoffs complete cleanly.
+                                                    var popupSawAuth = SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl(pageOrigin)
+                                                    var popupTransferredToParent = false
+                                                    val parentUrlAtPopupOpen = tabUrlsRef[tabSnapshot.id] ?: tabSnapshot.url
                                                     val modalPopupWv = WebView(ctx).apply {
                                                         layoutParams = ViewGroup.LayoutParams(
                                                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1930,6 +1939,7 @@ fun SafeBrowserScreen(
                                                         isFocusableInTouchMode = true
                                                         isNestedScrollingEnabled = true
                                                         setLayerType(View.LAYER_TYPE_NONE, null)
+                                                        setBackgroundColor(android.graphics.Color.WHITE)
                                                         settings.javaScriptEnabled = javaScriptEnabled
                                                         settings.domStorageEnabled = true
                                                         settings.databaseEnabled = true
@@ -1940,7 +1950,7 @@ fun SafeBrowserScreen(
                                                         settings.loadWithOverviewMode = true
                                                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                                         settings.javaScriptCanOpenWindowsAutomatically = true
-                                                        settings.setSupportMultipleWindows(false)
+                                                        settings.setSupportMultipleWindows(true)
                                                         runCatching {
                                                             val cm = CookieManager.getInstance()
                                                             cm.setAcceptCookie(true)
@@ -1955,8 +1965,61 @@ fun SafeBrowserScreen(
                                                                 }
                                                             }
 
+                                                            override fun onCreateWindow(
+                                                                v: WebView?,
+                                                                nestedIsDialog: Boolean,
+                                                                nestedGesture: Boolean,
+                                                                nestedMsg: android.os.Message?
+                                                            ): Boolean {
+                                                                if (nestedMsg == null || v == null) return false
+                                                                val nestedHit = v.hitTestResult?.extra?.takeIf {
+                                                                    it.startsWith("http://", true) || it.startsWith("https://", true)
+                                                                }
+                                                                if (nestedHit != null) {
+                                                                    v.loadUrl(nestedHit)
+                                                                    return false
+                                                                }
+                                                                val bridgeWv = WebView(ctx).apply {
+                                                                    webViewClient = object : WebViewClient() {
+                                                                        override fun shouldOverrideUrlLoading(
+                                                                            bw: WebView?,
+                                                                            breq: WebResourceRequest?
+                                                                        ): Boolean {
+                                                                            val dest = breq?.url?.toString()
+                                                                            if (!dest.isNullOrBlank() &&
+                                                                                (dest.startsWith("http://", true) || dest.startsWith("https://", true))
+                                                                            ) {
+                                                                                v.loadUrl(dest)
+                                                                            }
+                                                                            runCatching { bw?.destroy() }
+                                                                            return true
+                                                                        }
+                                                                    }
+                                                                }
+                                                                val nestedTransport = nestedMsg.obj as? WebView.WebViewTransport
+                                                                nestedTransport?.webView = bridgeWv
+                                                                nestedMsg.sendToTarget()
+                                                                return true
+                                                            }
+
                                                             override fun onCloseWindow(window: WebView?) {
-                                                                mainHandler.post { closePopupWebView() }
+                                                                mainHandler.post {
+                                                                    runCatching { CookieManager.getInstance().flush() }
+                                                                    closePopupWebView()
+                                                                    if (popupSawAuth && !popupTransferredToParent) {
+                                                                        tabSawAuthHostMap[tabSnapshot.id] = true
+                                                                        mainHandler.postDelayed({
+                                                                            val parentWv = getPooledWebView(tabSnapshot.id)
+                                                                            val currentParentUrl = tabUrlsRef[tabSnapshot.id] ?: parentWv?.url.orEmpty()
+                                                                            if (parentWv != null &&
+                                                                                (SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl(currentParentUrl) ||
+                                                                                    currentParentUrl == parentUrlAtPopupOpen)
+                                                                            ) {
+                                                                                runCatching { parentWv.reload() }
+                                                                            }
+                                                                        }, 450L)
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                         webViewClient = object : WebViewClient() {
@@ -1966,6 +2029,15 @@ fun SafeBrowserScreen(
                                                             ): Boolean {
                                                                 val nextUrl = req?.url?.toString() ?: return false
                                                                 if (SafeBrowserFilterHelper.isExternalAppScheme(nextUrl)) {
+                                                                    if (nextUrl.startsWith("intent:", ignoreCase = true)) {
+                                                                        runCatching {
+                                                                            val parsed = Intent.parseUri(nextUrl, Intent.URI_INTENT_SCHEME)
+                                                                            val fallback = parsed.getStringExtra("browser_fallback_url")
+                                                                            if (!fallback.isNullOrBlank()) {
+                                                                                v?.loadUrl(fallback)
+                                                                            }
+                                                                        }
+                                                                    }
                                                                     return true
                                                                 }
                                                                 if (req.isForMainFrame) {
@@ -1985,6 +2057,7 @@ fun SafeBrowserScreen(
                                                                         return true
                                                                     }
                                                                     if (SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl(nextUrl)) {
+                                                                        popupSawAuth = true
                                                                         tabSawAuthHostMap[tabSnapshot.id] = true
                                                                     }
                                                                     mainHandler.post { popupUrl = nextUrl }
@@ -1992,11 +2065,72 @@ fun SafeBrowserScreen(
                                                                 return false
                                                             }
 
+                                                            override fun onPageStarted(v: WebView?, u: String?, f: Bitmap?) {
+                                                                super.onPageStarted(v, u, f)
+                                                                if (!u.isNullOrBlank()) {
+                                                                    if (SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl(u)) {
+                                                                        popupSawAuth = true
+                                                                        tabSawAuthHostMap[tabSnapshot.id] = true
+                                                                    }
+                                                                    mainHandler.post { popupUrl = u }
+                                                                }
+                                                            }
+
+                                                            override fun shouldInterceptRequest(
+                                                                v: WebView?,
+                                                                req: WebResourceRequest?
+                                                            ): WebResourceResponse? {
+                                                                val reqUrl = req?.url?.toString() ?: return null
+                                                                val snap = filterSnapshotRef.get()
+                                                                if (req.isForMainFrame &&
+                                                                    (reqUrl.startsWith("http://", true) || reqUrl.startsWith("https://", true))
+                                                                ) {
+                                                                    val decision = SafeBrowserFilterHelper.decideActionForNavigation(
+                                                                        rawUrl = reqUrl,
+                                                                        isSheildlenzActive = snap.isSheildlenzActive,
+                                                                        customDomains = snap.customDomains,
+                                                                        customKeywords = snap.customKeywords,
+                                                                        blockAdult = true,
+                                                                        blockGambling = true,
+                                                                        smartSafeActive = true,
+                                                                        safeSearchPacks = snap.safeSearchPacks
+                                                                    )
+                                                                    if (decision.action != BrowserShieldAction.NONE) {
+                                                                        mainHandler.post { closePopupWebView() }
+                                                                        return WebResourceResponse(
+                                                                            "text/plain",
+                                                                            "UTF-8",
+                                                                            ByteArrayInputStream(ByteArray(0))
+                                                                        )
+                                                                    }
+                                                                }
+                                                                return super.shouldInterceptRequest(v, req)
+                                                            }
+
                                                             override fun onPageFinished(v: WebView?, u: String?) {
                                                                 super.onPageFinished(v, u)
                                                                 runCatching { CookieManager.getInstance().flush() }
                                                                 if (!u.isNullOrBlank()) {
                                                                     mainHandler.post { popupUrl = u }
+                                                                    // If an auth popup redirects directly into the signed-in app
+                                                                    // instead of calling window.close(), transfer the session cleanly
+                                                                    // to the main tab and dismiss the modal.
+                                                                    if (popupSawAuth &&
+                                                                        !popupTransferredToParent &&
+                                                                        (u.startsWith("http://", true) || u.startsWith("https://", true)) &&
+                                                                        !SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl(u) &&
+                                                                        SafeBrowserFilterHelper.isCompatibilitySensitiveAppUrl(u)
+                                                                    ) {
+                                                                        mainHandler.postDelayed({
+                                                                            if (popupWebView === v && !popupTransferredToParent) {
+                                                                                popupTransferredToParent = true
+                                                                                runCatching { CookieManager.getInstance().flush() }
+                                                                                tabSawAuthHostMap[tabSnapshot.id] = true
+                                                                                closePopupWebView()
+                                                                                navigateToUrl(u, tabSnapshot.id)
+                                                                            }
+                                                                        }, 650L)
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -2368,11 +2502,14 @@ fun SafeBrowserScreen(
                                                             "Unable to load page"
                                                         }
                                                         val errUrl = request.url?.toString().orEmpty()
-                                                        mainHandler.post {
-                                                            if (blockedStateByTab[tabSnapshot.id] == null) {
+                                                        mainHandler.postDelayed({
+                                                            val activeUrl = view?.url.orEmpty()
+                                                            val stillOnErroredUrl = errUrl.isNotBlank() &&
+                                                                activeUrl.substringBefore('#') == errUrl.substringBefore('#')
+                                                            if (stillOnErroredUrl && blockedStateByTab[tabSnapshot.id] == null) {
                                                                 pageLoadErrorByTab[tabSnapshot.id] = errUrl to desc
                                                             }
-                                                        }
+                                                        }, 250L)
                                                     }
                                                 }
 
@@ -2396,6 +2533,9 @@ fun SafeBrowserScreen(
                                                         val title = view?.title?.takeIf { it.isNotBlank() } ?: "SakeAura"
                                                         tabUrlsRef[tabSnapshot.id] = url
                                                         tabProgressMap[tabSnapshot.id] = 100
+                                                        if (blockedStateByTab[tabSnapshot.id] == null) {
+                                                            pageLoadErrorByTab.remove(tabSnapshot.id)
+                                                        }
                                                         if (!tabSnapshot.isIncognito) {
                                                             runCatching { CookieManager.getInstance().flush() }
                                                         }
@@ -2444,34 +2584,6 @@ fun SafeBrowserScreen(
                                                             ) {
                                                                 preloadPromptBanner = latestEntry
                                                             }
-                                                        }
-                                                        if (view != null &&
-                                                            SafeBrowserFilterHelper.isCompatibilitySensitiveAppUrl(url) &&
-                                                            !SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl(url) &&
-                                                            url !in autoRepairedSpaUrls
-                                                        ) {
-                                                            mainHandler.postDelayed({
-                                                                runCatching {
-                                                                    val liveUrl = view.url.orEmpty()
-                                                                    if (liveUrl.substringBefore('#') == url.substringBefore('#')) {
-                                                                        view.evaluateJavascript(
-                                                                            "(function(){try{var b=document.body;if(!b)return 'EMPTY';var txt=(b.innerText||'').trim();var btns=document.querySelectorAll('button,a,[role=button],[role=listitem],.notebook-card,mat-card,input,textarea').length;return (txt.length<35 && btns<=4)?'BLANK':'OK';}catch(e){return 'OK';}})()"
-                                                                        ) { state ->
-                                                                            val cleanState = state?.trim()?.trim('"')
-                                                                            if ((cleanState == "BLANK" || cleanState == "EMPTY") && autoRepairedSpaUrls.add(url)) {
-                                                                                runCatching {
-                                                                                    view.evaluateJavascript(
-                                                                                        "(function(){try{if('serviceWorker' in navigator){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});});}if('caches' in window){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});});}}catch(e){}})()",
-                                                                                        null
-                                                                                    )
-                                                                                    SakeAuraSitePreloader.clearSiteRuntimeCachesForUrl(view, url)
-                                                                                    mainHandler.postDelayed({ runCatching { view.reload() } }, 350L)
-                                                                                }
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }, 3200L)
                                                         }
                                                     }
                                                 }
