@@ -914,6 +914,11 @@ class AegisPreferences(context: Context) {
     )
     val browserVisitedScreensJson: StateFlow<String> = _browserVisitedScreensJson.asStateFlow()
 
+    private val _browserSpaCacheRepairVersion = MutableStateFlow(
+        prefs.getInt(KEY_BROWSER_SPA_CACHE_REPAIR_VERSION, 0)
+    )
+    val browserSpaCacheRepairVersion: StateFlow<Int> = _browserSpaCacheRepairVersion.asStateFlow()
+
     private val _browserLauncherAliasEnabled = MutableStateFlow(
         prefs.getBoolean(KEY_BROWSER_LAUNCHER_ALIAS_ENABLED, false)
     )
@@ -2437,6 +2442,11 @@ class AegisPreferences(context: Context) {
     fun setBrowserVisitedScreensJson(json: String) {
         prefs.edit().putString(KEY_BROWSER_VISITED_SCREENS_JSON, json).apply()
         _browserVisitedScreensJson.value = json
+    }
+
+    fun setBrowserSpaCacheRepairVersion(version: Int) {
+        prefs.edit().putInt(KEY_BROWSER_SPA_CACHE_REPAIR_VERSION, version).apply()
+        _browserSpaCacheRepairVersion.value = version
     }
 
     fun setBrowserLauncherAliasEnabled(enabled: Boolean) {
@@ -3989,6 +3999,7 @@ class AegisPreferences(context: Context) {
         private const val KEY_BROWSER_PRELOADED_SITES_JSON = "key_browser_preloaded_sites_json"
         private const val KEY_BROWSER_PRELOAD_AUTO_SYNC = "key_browser_preload_auto_sync"
         private const val KEY_BROWSER_VISITED_SCREENS_JSON = "key_browser_visited_screens_json"
+        private const val KEY_BROWSER_SPA_CACHE_REPAIR_VERSION = "key_browser_spa_cache_repair_version"
         private const val KEY_BROWSER_LAUNCHER_ALIAS_ENABLED = "key_browser_launcher_alias_enabled"
         private const val KEY_CHROME_IMPORT_TREE_URI = "key_chrome_import_tree_uri"
         private const val KEY_APP_LOCKER_ENABLED = "key_app_locker_enabled"

@@ -21,6 +21,8 @@ import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -128,6 +130,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -356,6 +359,7 @@ fun SafeBrowserScreen(
     var quietNoticeBanner by remember { mutableStateOf<String?>(null) }
     var preloadPromptBanner by remember { mutableStateOf<ScreenPreloadSuggestion?>(null) }
     val dismissedPreloadPromptUrls = remember { mutableSetOf<String>() }
+    val autoRepairedSpaUrls = remember { mutableSetOf<String>() }
     var activeSheet by remember { mutableStateOf(BrowserDrawerSheet.NONE) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
@@ -612,9 +616,9 @@ fun SafeBrowserScreen(
         }
         val rawBase = defaultUserAgent ?: wv.settings.userAgentString.also { defaultUserAgent = it }
         val cleanMobileUa = rawBase
-            .replace("; wv)", ")")
-            .replace("; wv;", ";")
-            .replace(Regex("""Version/\d+\.\d+\s*"""), "")
+            .replace(Regex(""";\s*wv\b"""), "")
+            .replace(Regex("""\(\s*wv\s*;?"""), "(")
+            .replace(Regex("""Version/\d+(?:\.\d+)*\s*"""), "")
             .replace(Regex("""\s{2,}"""), " ")
             .trim()
         val targetUa = if (desktop) {
@@ -1589,19 +1593,20 @@ fun SafeBrowserScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(if (isFullScreen) 0.dp else 18.dp))
+                            .then(
+                                if (isFullScreen) {
+                                    Modifier.clipToBounds()
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isCurrentIncognito) IncognitoAccent else AegisCardBorder,
+                                            shape = RoundedCornerShape(18.dp)
+                                        )
+                                }
+                            )
                             .background(Color.White)
-                            .border(
-                                width = if (isFullScreen) 0.dp else 1.dp,
-                                color = if (isCurrentIncognito) IncognitoAccent else AegisCardBorder,
-                                shape = RoundedCornerShape(if (isFullScreen) 0.dp else 18.dp)
-                            )
-                            .vipAnimatedCorners(
-                                cornerRadius = if (isFullScreen) 0.dp else 18.dp,
-                                accentStart = if (isCurrentIncognito) IncognitoAccent else AegisPrimaryCyan,
-                                accentEnd = AegisEmeraldTeal,
-                                strokeWidth = if (isFullScreen) 0.dp else 1.8.dp
-                            )
                     ) {
                         val currentBlock = blockedStateByTab[activeTab.id]
                         val currentLoadError = pageLoadErrorByTab[activeTab.id]
@@ -1787,10 +1792,26 @@ fun SafeBrowserScreen(
                                             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
                                             isVerticalScrollBarEnabled = true
                                             isHorizontalScrollBarEnabled = true
-                                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                                            setLayerType(View.LAYER_TYPE_NONE, null)
+                                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
                                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                                 setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
                                             }
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                                runCatching {
+                                                    val swController = ServiceWorkerController.getInstance()
+                                                    swController.serviceWorkerWebSettings.apply {
+                                                        allowContentAccess = true
+                                                        allowFileAccess = true
+                                                        blockNetworkLoads = false
+                                                        cacheMode = WebSettings.LOAD_DEFAULT
+                                                    }
+                                                    swController.setServiceWorkerClient(object : ServiceWorkerClient() {
+                                                        override fun shouldInterceptRequest(request: WebResourceRequest?): WebResourceResponse? = null
+                                                    })
+                                                }
+                                            }
+                                            SakeAuraSitePreloader.repairLegacyDynamicSpaWebStorageIfNeeded(this, preferences)
                                             settings.javaScriptEnabled = javaScriptEnabled
                                             settings.domStorageEnabled = true
                                             settings.databaseEnabled = true
@@ -1908,10 +1929,15 @@ fun SafeBrowserScreen(
                                                         isFocusable = true
                                                         isFocusableInTouchMode = true
                                                         isNestedScrollingEnabled = true
-                                                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                                                        setLayerType(View.LAYER_TYPE_NONE, null)
                                                         settings.javaScriptEnabled = javaScriptEnabled
                                                         settings.domStorageEnabled = true
                                                         settings.databaseEnabled = true
+                                                        settings.allowFileAccess = true
+                                                        settings.allowContentAccess = true
+                                                        settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                                        settings.useWideViewPort = true
+                                                        settings.loadWithOverviewMode = true
                                                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                                         settings.javaScriptCanOpenWindowsAutomatically = true
                                                         settings.setSupportMultipleWindows(false)
@@ -2249,6 +2275,29 @@ fun SafeBrowserScreen(
                                                 ): WebResourceResponse? {
                                                     val url = request?.url?.toString() ?: return null
                                                     val snap = filterSnapshotRef.get()
+                                                    if (request.isForMainFrame &&
+                                                        (url.startsWith("http://", true) || url.startsWith("https://", true))
+                                                    ) {
+                                                        val decision = SafeBrowserFilterHelper.decideActionForNavigation(
+                                                            rawUrl = url,
+                                                            isSheildlenzActive = snap.isSheildlenzActive,
+                                                            customDomains = snap.customDomains,
+                                                            customKeywords = snap.customKeywords,
+                                                            blockAdult = true,
+                                                            blockGambling = true,
+                                                            smartSafeActive = true,
+                                                            safeSearchPacks = snap.safeSearchPacks
+                                                        )
+                                                        if (decision.action != BrowserShieldAction.NONE) {
+                                                            evaluateAndEnforce(url, isMainFrame = true, snap = snap)
+                                                            return WebResourceResponse(
+                                                                "text/plain",
+                                                                "UTF-8",
+                                                                ByteArrayInputStream(ByteArray(0))
+                                                            )
+                                                        }
+                                                        tabUrlsRef[tabSnapshot.id] = url
+                                                    }
                                                     val pageOriginUrl = tabUrlsRef[tabSnapshot.id] ?: snap.activeTabUrl
                                                     val compatibilityBypass = SafeBrowserFilterHelper.shouldBypassSubresourceBlocking(url, pageOriginUrl)
 
@@ -2281,28 +2330,6 @@ fun SafeBrowserScreen(
                                                             corsHeaders,
                                                             ByteArrayInputStream(body.toByteArray())
                                                         )
-                                                    }
-                                                    if (request.isForMainFrame &&
-                                                        (url.startsWith("http://", true) || url.startsWith("https://", true))
-                                                    ) {
-                                                        val decision = SafeBrowserFilterHelper.decideActionForNavigation(
-                                                            rawUrl = url,
-                                                            isSheildlenzActive = snap.isSheildlenzActive,
-                                                            customDomains = snap.customDomains,
-                                                            customKeywords = snap.customKeywords,
-                                                            blockAdult = true,
-                                                            blockGambling = true,
-                                                            smartSafeActive = true,
-                                                            safeSearchPacks = snap.safeSearchPacks
-                                                        )
-                                                        if (decision.action != BrowserShieldAction.NONE) {
-                                                            evaluateAndEnforce(url, isMainFrame = true, snap = snap)
-                                                            return WebResourceResponse(
-                                                                "text/plain",
-                                                                "UTF-8",
-                                                                ByteArrayInputStream(ByteArray(0))
-                                                            )
-                                                        }
                                                     }
                                                     if (request.method.equals("GET", ignoreCase = true) &&
                                                         !snap.isIncognito &&
@@ -2418,6 +2445,34 @@ fun SafeBrowserScreen(
                                                                 preloadPromptBanner = latestEntry
                                                             }
                                                         }
+                                                        if (view != null &&
+                                                            SafeBrowserFilterHelper.isCompatibilitySensitiveAppUrl(url) &&
+                                                            !SafeBrowserFilterHelper.isTransientAuthIntermediaryUrl(url) &&
+                                                            url !in autoRepairedSpaUrls
+                                                        ) {
+                                                            mainHandler.postDelayed({
+                                                                runCatching {
+                                                                    val liveUrl = view.url.orEmpty()
+                                                                    if (liveUrl.substringBefore('#') == url.substringBefore('#')) {
+                                                                        view.evaluateJavascript(
+                                                                            "(function(){try{var b=document.body;if(!b)return 'EMPTY';var txt=(b.innerText||'').trim();var btns=document.querySelectorAll('button,a,[role=button],[role=listitem],.notebook-card,mat-card,input,textarea').length;return (txt.length<35 && btns<=4)?'BLANK':'OK';}catch(e){return 'OK';}})()"
+                                                                        ) { state ->
+                                                                            val cleanState = state?.trim()?.trim('"')
+                                                                            if ((cleanState == "BLANK" || cleanState == "EMPTY") && autoRepairedSpaUrls.add(url)) {
+                                                                                runCatching {
+                                                                                    view.evaluateJavascript(
+                                                                                        "(function(){try{if('serviceWorker' in navigator){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});});}if('caches' in window){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});});}}catch(e){}})()",
+                                                                                        null
+                                                                                    )
+                                                                                    SakeAuraSitePreloader.clearSiteRuntimeCachesForUrl(view, url)
+                                                                                    mainHandler.postDelayed({ runCatching { view.reload() } }, 350L)
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }, 3200L)
+                                                        }
                                                     }
                                                 }
 
@@ -2518,9 +2573,22 @@ fun SafeBrowserScreen(
                                     },
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .clipToBounds()
                                         .testTag("safe_browser_webview")
                                 )
                             }
+                        }
+                        if (!isFullScreen) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .vipAnimatedCorners(
+                                        cornerRadius = 18.dp,
+                                        accentStart = if (isCurrentIncognito) IncognitoAccent else AegisPrimaryCyan,
+                                        accentEnd = AegisEmeraldTeal,
+                                        strokeWidth = 1.8.dp
+                                    )
+                            )
                         }
                     }
                 }

@@ -182,12 +182,43 @@ object SakeAuraSitePreloader {
         }
     }
 
+    private const val CURRENT_SPA_CACHE_REPAIR_VERSION = 2
+
+    fun repairLegacyDynamicSpaWebStorageIfNeeded(
+        webView: WebView?,
+        preferences: AegisPreferences
+    ) {
+        if (preferences.browserSpaCacheRepairVersion.value >= CURRENT_SPA_CACHE_REPAIR_VERSION) {
+            return
+        }
+        runCatching {
+            webView?.clearCache(true)
+            val storage = WebStorage.getInstance()
+            listOf(
+                "https://notebooklm.google.com",
+                "https://notebook.google.com",
+                "https://gemini.google.com",
+                "https://aistudio.google.com",
+                "https://colab.research.google.com"
+            ).forEach { origin ->
+                storage.deleteOrigin(origin)
+            }
+            CookieManager.getInstance().flush()
+            preferences.setBrowserSpaCacheRepairVersion(CURRENT_SPA_CACHE_REPAIR_VERSION)
+        }
+    }
+
     fun clearSiteRuntimeCachesForUrl(webView: WebView?, rawUrl: String) {
         runCatching {
             webView?.clearCache(true)
+            val storage = WebStorage.getInstance()
             val origin = BrowserPermissionsStore.extractOrigin(rawUrl)
             if (origin.isNotBlank()) {
-                WebStorage.getInstance().deleteOrigin(origin)
+                storage.deleteOrigin(origin)
+                if (origin.contains("notebook", ignoreCase = true)) {
+                    storage.deleteOrigin("https://notebooklm.google.com")
+                    storage.deleteOrigin("https://notebook.google.com")
+                }
             }
             CookieManager.getInstance().flush()
         }
